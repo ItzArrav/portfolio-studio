@@ -74,7 +74,9 @@ import {
 
 const PORT = Number(process.env.PORT || 3002);
 const HOST = process.env.HOST || "127.0.0.1";
-const PUBLIC_URL = (process.env.PUBLIC_URL || "https://portfolio.myadbloc.duckdns.org").replace(/\/$/, "");
+const PUBLIC_URL = (
+  process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || 3002}`
+).replace(/\/$/, "");
 const STUDIO_KEY = process.env.STUDIO_KEY || "";
 const isProd = process.env.NODE_ENV === "production";
 

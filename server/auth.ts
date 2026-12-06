@@ -101,7 +101,8 @@ export async function initAuth(): Promise<void> {
 
   if (!users.length) {
     const username = (process.env.AUTH_USERNAME || "Cool_Arrav").trim();
-    const password = process.env.AUTH_PASSWORD || "arravop@11#";
+    const configuredPassword = process.env.AUTH_PASSWORD;
+    const password = configuredPassword || crypto.randomBytes(12).toString("base64url");
     const salt = crypto.randomBytes(16).toString("hex");
     users = [
       {
@@ -116,6 +117,10 @@ export async function initAuth(): Promise<void> {
     ];
     await persistUsers();
     console.log(`[auth] created superadmin ${username}`);
+    if (!configuredPassword) {
+      console.log(`[auth] generated password for ${username}: ${password}`);
+      console.log("[auth] set AUTH_PASSWORD in .env to choose your own on the next re-seed.");
+    }
   }
 
   // Migrate older records that predate roles.

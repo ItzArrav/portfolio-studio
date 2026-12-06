@@ -78,14 +78,24 @@ real skills; stats are computed deterministically from the resume.
 ## Local development
 
 ```bash
+git clone https://github.com/ItzArrav/portfolio-studio.git
+cd portfolio-studio
 npm install
-cp .env.example .env             # fill OPENROUTER_API_KEY + AUTH_USERNAME/PASSWORD
-npm run seed                     # optional: build the /p/demo profile
-npm run dev                      # Vite on :5173, API on :3002
+npm run build
+npm start
 ```
 
-Open http://localhost:5173/login. The first boot creates the Studio account
-from `AUTH_USERNAME` and `AUTH_PASSWORD`; the login page stores an HttpOnly
+Open http://localhost:3002. No `.env` is required for a first run: the deterministic
+fallback works without an LLM key, and the first boot prints a generated
+superadmin password (username `Cool_Arrav`). To choose your own password, set
+`AUTH_PASSWORD` in `.env` before the first boot.
+
+For live AI, embeddings, email digests and provider keys, copy `.env.example` to
+`.env` and fill only the services you use. `npm run dev` runs Vite on :5173 and
+the API on :3002.
+
+In development, open http://localhost:5173/login. The first boot creates the
+Studio account from `AUTH_USERNAME` and `AUTH_PASSWORD`; the login page stores an HttpOnly
 session cookie for 30 days. **Create an account** on the same page adds another
 login. Each account gets its own profiles, job runs, applications and alerts;
 older data without an owner belongs to the seeded primary account. Delete

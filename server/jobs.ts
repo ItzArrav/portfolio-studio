@@ -25,7 +25,9 @@ const NAUKRI_DIR = path.resolve(process.env.NAUKRI_DIR || "mcp/naukri");
 const NAUKRI_SCRIPT = path.join(NAUKRI_DIR, "scraper.py");
 const NAUKRI_PYTHON = path.join(NAUKRI_DIR, ".venv", "bin", "python");
 
-const PUBLIC_URL = (process.env.PUBLIC_URL || "https://portfolio.myadbloc.duckdns.org").replace(/\/$/, "");
+const PUBLIC_URL = (
+  process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || 3002}`
+).replace(/\/$/, "");
 const UA = `PortfolioJobs/1.0 (+${PUBLIC_URL})`;
 
 type Provider = {
