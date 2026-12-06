@@ -84,11 +84,20 @@ export default function PortfolioPage({
   }, [profile]);
 
   const meta = THEME_META[theme];
+  const requestedTemplate = new URLSearchParams(window.location.search).get("template");
+  const template =
+    requestedTemplate === "editorial" ||
+    requestedTemplate === "index" ||
+    requestedTemplate === "poster" ||
+    requestedTemplate === "gallery"
+      ? requestedTemplate
+      : profile.template || "editorial";
 
   return (
     <div
       className="portfolio-root"
       data-theme={theme}
+      data-template={template}
       style={
         {
           "--accent-live": meta.accent,
@@ -102,14 +111,46 @@ export default function PortfolioPage({
       <Nav profile={profile} active={active} theme={theme} onTheme={setTheme} />
       <main>
         <Hero profile={profile} theme={theme} />
-        <FocusBand profile={profile} />
-        <Services profile={profile} />
-        <Work profile={profile} />
-        <About profile={profile} />
-        <Experience profile={profile} />
-        <Process profile={profile} />
-        <Faq profile={profile} />
-        <Contact profile={profile} />
+        {template === "editorial" && (
+          <>
+            <FocusBand profile={profile} />
+            <Services profile={profile} />
+            <Work profile={profile} />
+            <About profile={profile} />
+            <Experience profile={profile} />
+            <Process profile={profile} />
+            <Faq profile={profile} />
+            <Contact profile={profile} />
+          </>
+        )}
+        {template === "index" && (
+          <>
+            <Work profile={profile} />
+            <Experience profile={profile} />
+            <About profile={profile} />
+            <Services profile={profile} />
+            <Contact profile={profile} />
+          </>
+        )}
+        {template === "poster" && (
+          <>
+            <Work profile={profile} />
+            <About profile={profile} />
+            <Experience profile={profile} />
+            <Services profile={profile} />
+            <Process profile={profile} />
+            <Contact profile={profile} />
+          </>
+        )}
+        {template === "gallery" && (
+          <>
+            <Work profile={profile} />
+            <About profile={profile} />
+            <Experience profile={profile} />
+            <Services profile={profile} />
+            <Contact profile={profile} />
+          </>
+        )}
       </main>
       <Footer profile={profile} />
       <AIChat profile={profile} />

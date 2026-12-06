@@ -777,6 +777,7 @@ export function heuristicProfile(text: string): Profile {
       statement: DOMAIN_STATEMENTS.fullstack,
     },
     theme: "ember",
+    template: "editorial",
   };
   const profile = base;
   applyFocus(profile, text);

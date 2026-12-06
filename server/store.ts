@@ -169,7 +169,7 @@ export async function insertProfile(input: {
 
 export async function updateProfile(
   id: string,
-  patch: Partial<Pick<StoredProfile, "slug" | "published" | "theme" | "demo">>,
+  patch: Partial<Pick<StoredProfile, "slug" | "published" | "theme" | "template" | "demo">>,
 ): Promise<StoredProfile | undefined> {
   const p = getById(id);
   if (!p) return undefined;
@@ -189,6 +189,7 @@ export async function editProfile(
     availability?: string;
     tagline?: string;
     theme?: Theme;
+    template?: StoredProfile["template"];
     slug?: string;
   },
 ): Promise<StoredProfile | undefined> {
@@ -205,6 +206,7 @@ export async function editProfile(
   if (patch.location !== undefined) p.identity.location = patch.location.slice(0, 100);
   if (patch.availability) p.availability = patch.availability.slice(0, 100);
   if (patch.theme) p.theme = patch.theme;
+  if (patch.template) p.template = patch.template;
   if (patch.slug) p.slug = uniqueSlug(patch.slug, p.id);
   p.updatedAt = new Date().toISOString();
   await save();

@@ -174,6 +174,7 @@ export async function publishProfile(input: {
   id: string;
   slug: string;
   theme: string;
+  template: string;
   setAsHome?: boolean;
 }): Promise<{ url: string; slug: string; profile: StudioProfile }> {
   return request("/api/publish", {

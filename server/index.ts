@@ -849,7 +849,7 @@ app.post(
   "/api/publish",
   requireStudio,
   ah(async (req, res) => {
-    const { id, slug, theme, setAsHome } = req.body || {};
+    const { id, slug, theme, template, setAsHome } = req.body || {};
     if (!id || typeof id !== "string") {
       res.status(400).json({ error: "Missing profile id." });
       return;
@@ -868,9 +868,13 @@ app.post(
       nextSlug = uniqueSlug(slug, profile.id);
     }
     const nextTheme: Theme = THEMES.includes(theme) ? theme : profile.theme;
+    const nextTemplate = ["editorial", "index", "poster", "gallery"].includes(template)
+      ? template
+      : profile.template;
     const updated = await updateProfile(profile.id, {
       slug: nextSlug,
       theme: nextTheme,
+      template: nextTemplate,
       published: true,
     });
     if (!updated) {
@@ -903,6 +907,9 @@ app.patch(
       availability: body.availability,
       tagline: body.tagline,
       theme,
+      template: ["editorial", "index", "poster", "gallery"].includes(body.template)
+        ? body.template
+        : undefined,
       slug: typeof body.slug === "string" && body.slug.trim() ? body.slug : undefined,
     });
     if (!updated) {

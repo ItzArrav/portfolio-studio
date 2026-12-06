@@ -28,8 +28,8 @@ import AccountMenu from "../components/AccountMenu";
 import LogoMark from "../components/LogoMark";
 import StudioExtras from "../components/StudioExtras";
 import "./StudioPro.css";
-import type { PublicProfile, StudioProfile, Theme } from "../shared/profile";
-import { THEMES, THEME_META } from "../shared/profile";
+import type { PortfolioTemplate, PublicProfile, StudioProfile, Theme } from "../shared/profile";
+import { PORTFOLIO_TEMPLATES, THEMES, THEME_META } from "../shared/profile";
 import { DOMAIN_OPTIONS, focusOf } from "../lib/domain";
 import {
   analyzeResume,
@@ -82,6 +82,7 @@ export default function StudioPage() {
   const [meta, setMeta] = useState<{ seconds: number; chunks: number; llm: boolean } | null>(null);
   const [slug, setSlug] = useState("");
   const [theme, setTheme] = useState<Theme>("ember");
+  const [template, setTemplate] = useState<PortfolioTemplate>("editorial");
   const [publishing, setPublishing] = useState(false);
   const [publishedUrl, setPublishedUrl] = useState("");
   const [copied, setCopied] = useState(false);
@@ -198,6 +199,7 @@ export default function StudioPage() {
       setMeta(res.meta);
       setSlug(res.profile.slug);
       setTheme(res.profile.theme);
+      setTemplate(res.profile.template || "editorial");
       setEdit({
         name: res.profile.identity.name,
         headline: res.profile.identity.headline,
@@ -232,6 +234,7 @@ export default function StudioPage() {
         id: result.id,
         slug: slug.trim() || result.slug,
         theme,
+        template,
         setAsHome: true,
       });
       setResult(res.profile);
@@ -411,6 +414,7 @@ export default function StudioPage() {
                     setResult(draftBanner);
                     setSlug(draftBanner.slug);
                     setTheme(draftBanner.theme);
+                    setTemplate(draftBanner.template || "editorial");
                     setEdit({
                       name: draftBanner.identity.name,
                       headline: draftBanner.identity.headline,
@@ -709,6 +713,28 @@ export default function StudioPage() {
                             />
                           ))}
                         </div>
+                      </div>
+                    </div>
+
+                    <div className="template-picker">
+                      <span className="template-label">Template</span>
+                      <div className="template-options">
+                        {PORTFOLIO_TEMPLATES.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            className={`template-option ${template === t.id ? "is-active" : ""}`}
+                            onClick={() => {
+                              setTemplate(t.id);
+                              setResult((current) =>
+                                current ? { ...current, template: t.id } : current,
+                              );
+                            }}
+                          >
+                            <strong>{t.name}</strong>
+                            <span>{t.blurb}</span>
+                          </button>
+                        ))}
                       </div>
                     </div>
 
