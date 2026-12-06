@@ -6,7 +6,7 @@ import { fetchMe, logout } from "../lib/api";
 export default function StudioExtras({
   current,
 }: {
-  current?: "portfolio" | "resume";
+  current?: "resume";
 }) {
   const [isSuperadmin, setIsSuperadmin] = useState(false);
 
@@ -31,12 +31,6 @@ export default function StudioExtras({
         Extras <ChevronDown size={12} />
       </summary>
       <div className="studio-extras-menu">
-        <Link
-          to="/studio/portfolio"
-          className={current === "portfolio" ? "is-current" : ""}
-        >
-          Portfolio builder
-        </Link>
         <Link to="/studio/resume" className={current === "resume" ? "is-current" : ""}>
           Resume builder
         </Link>

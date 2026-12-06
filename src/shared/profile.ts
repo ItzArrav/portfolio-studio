@@ -159,10 +159,6 @@ export const profileSchema = z.object({
     statement: DOMAIN_STATEMENTS.fullstack,
   }),
   theme: z.enum(["ember", "aurora", "lime", "mono"]).default("ember").catch("ember"),
-  template: z
-    .enum(["editorial", "index", "poster", "gallery"])
-    .default("editorial")
-    .catch("editorial"),
 });
 
 export const analysisSchema = z.object({
@@ -202,18 +198,6 @@ export type PublicProfile = Omit<StudioProfile, "analysis" | "source">;
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
-export type PortfolioTemplate = "editorial" | "index" | "poster" | "gallery";
-
-export const PORTFOLIO_TEMPLATES: {
-  id: PortfolioTemplate;
-  name: string;
-  blurb: string;
-}[] = [
-  { id: "editorial", name: "Editorial", blurb: "Serif type, cinematic scenes, long-form story." },
-  { id: "index", name: "Index", blurb: "Compact resume-like layout with a project ledger." },
-  { id: "poster", name: "Poster", blurb: "Oversized type, graphic contrast, big covers." },
-  { id: "gallery", name: "Gallery", blurb: "Project-first, image-led, minimal copy." },
-];
 
 export const THEMES = ["ember", "aurora", "lime", "mono"] as const;
 export type Theme = (typeof THEMES)[number];

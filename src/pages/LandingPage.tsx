@@ -51,7 +51,6 @@ export default function LandingPage() {
             <a href="#how">How it works</a>
             <a href="#internships">Internships</a>
             <a href="#digests">Email digests</a>
-            <Link to="/portfolio">Portfolio</Link>
             {signedIn ? (
               <Link to="/studio" className="landing-btn landing-btn-dark">
                 Open workspace <ArrowRight size={14} />
@@ -68,7 +67,7 @@ export default function LandingPage() {
       <main>
         <section className="landing-hero">
           <div className="landing-shell">
-            <span className="landing-kicker">Job search · resumes · portfolios</span>
+            <span className="landing-kicker">Job search · resumes</span>
             <h1>
               A job search built on
               <br />
@@ -83,8 +82,8 @@ export default function LandingPage() {
               <Link to="/studio" className="landing-btn landing-btn-accent">
                 Open job search <ArrowRight size={15} />
               </Link>
-              <Link to="/portfolio" className="landing-btn landing-btn-ghost">
-                View the portfolio
+              <Link to="/studio/resume" className="landing-btn landing-btn-ghost">
+                Tailor a resume
               </Link>
             </div>
             <p className="landing-note">
@@ -240,11 +239,11 @@ export default function LandingPage() {
         <section className="landing-section">
           <div className="landing-shell landing-split">
             <div>
-              <span className="landing-label">Extras</span>
-              <h2>Portfolio and resume tools.</h2>
+              <span className="landing-label">Extra</span>
+              <h2>Resume tools.</h2>
               <p className="landing-copy">
-                Job search is the main workspace. Two secondary tools sit behind it for
-                publishing a portfolio or tailoring a resume to one description.
+                Job search is the main workspace. A secondary builder tailors one resume to
+                one job description without adding unsupported claims.
               </p>
             </div>
             <div className="landing-extra-grid">
@@ -253,12 +252,6 @@ export default function LandingPage() {
                 <h3>Resume builder</h3>
                 <p>Tailor one resume to one job description without adding unsupported claims.</p>
                 <em>Open resume builder <ArrowRight size={12} /></em>
-              </Link>
-              <Link to="/studio/portfolio" className="landing-extra">
-                <span>Extra 02</span>
-                <h3>Portfolio builder</h3>
-                <p>Turn the same resume into a public 3D portfolio with a grounded chat twin.</p>
-                <em>Open portfolio builder <ArrowRight size={12} /></em>
               </Link>
             </div>
           </div>
@@ -273,15 +266,15 @@ export default function LandingPage() {
             <div className="landing-truth-body">
               <p>
                 Employers, dates, projects and metrics come from the resume you provide. Missing
-                job requirements are shown as gaps, not inserted as claims. The public portfolio
-                only exposes what you publish; resume text, vectors and ATS analysis stay private.
+                job requirements are shown as gaps, not inserted as claims. Resume text,
+                vectors and ATS analysis stay private.
               </p>
               <div className="landing-truth-actions">
                 <Link to="/studio" className="landing-btn landing-btn-accent">
                   Start with a resume <ArrowRight size={15} />
                 </Link>
-                <Link to="/portfolio" className="landing-btn landing-btn-ghost">
-                  See a public portfolio
+                <Link to="/studio/resume" className="landing-btn landing-btn-ghost">
+                  Tailor a resume
                 </Link>
               </div>
             </div>
@@ -294,7 +287,6 @@ export default function LandingPage() {
           <span>Portfolio Jobs · resume-grounded job search</span>
           <div>
             <Link to="/login">Sign in</Link>
-            <Link to="/portfolio">Portfolio</Link>
             <a href="#how">How it works</a>
           </div>
         </div>

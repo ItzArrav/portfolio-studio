@@ -5,6 +5,7 @@ import type { Request, Response } from "express";
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || "data");
 const USERS_FILE = path.join(DATA_DIR, "users.json");
+const ALLOWLIST_FILE = path.join(DATA_DIR, "allowlist.json");
 const SECRET_FILE = path.join(DATA_DIR, "auth-secret");
 const COOKIE_NAME = "portfolio_session";
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -14,6 +15,7 @@ export type UserRole = "superadmin" | "user";
 type StoredUser = {
   id: string;
   username: string;
+  email?: string;
   salt: string;
   hash: string;
   role: UserRole;
@@ -25,19 +27,31 @@ type StoredUser = {
 export type SessionUser = {
   id: string;
   username: string;
+  email?: string;
   role: UserRole;
 };
 
 export type PublicUser = {
   id: string;
   username: string;
+  email?: string;
   role: UserRole;
   active: boolean;
   createdAt: string;
   lastLoginAt?: string;
 };
 
+export type AllowlistEntry = {
+  email: string;
+  addedBy: string;
+  addedAt: string;
+  note?: string;
+  usedBy?: string;
+  usedAt?: string;
+};
+
 let users: StoredUser[] = [];
+let allowlist: AllowlistEntry[] = [];
 let secret = "";
 let ready = false;
 let writeChain: Promise<void> = Promise.resolve();
@@ -59,6 +73,7 @@ function publicUser(user: StoredUser): PublicUser {
   return {
     id: user.id,
     username: user.username,
+    ...(user.email ? { email: user.email } : {}),
     role: user.role,
     active: user.active,
     createdAt: user.createdAt,
@@ -74,6 +89,29 @@ function persistUsers(): Promise<void> {
     await fs.rename(tmp, USERS_FILE);
   });
   return writeChain;
+}
+
+function persistAllowlist(): Promise<void> {
+  const payload = JSON.stringify(allowlist, null, 2);
+  writeChain = writeChain.then(async () => {
+    const tmp = `${ALLOWLIST_FILE}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, payload, { encoding: "utf8", mode: 0o600 });
+    await fs.rename(tmp, ALLOWLIST_FILE);
+  });
+  return writeChain;
+}
+
+function normalizeEmail(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+function validEmail(email: string): string | null {
+  if (!email) return "Enter the email address that was invited.";
+  if (email.length > 160) return "That email address is too long.";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    return "Enter a valid email address.";
+  }
+  return null;
 }
 
 function validUsername(username: string): string | null {
@@ -97,6 +135,17 @@ export async function initAuth(): Promise<void> {
     users = Array.isArray(parsed) ? parsed : [];
   } catch {
     users = [];
+  }
+
+  try {
+    const parsedAllowlist = JSON.parse(await fs.readFile(ALLOWLIST_FILE, "utf8"));
+    allowlist = Array.isArray(parsedAllowlist)
+      ? parsedAllowlist
+          .filter((entry: any) => entry && typeof entry.email === "string")
+          .map((entry: any) => ({ ...entry, email: normalizeEmail(entry.email) }))
+      : [];
+  } catch {
+    allowlist = [];
   }
 
   if (!users.length) {
@@ -185,7 +234,12 @@ function parseToken(token: string): SessionUser | null {
     if (!data?.u || Number(data.exp) < Date.now()) return null;
     const user = users.find((entry) => entry.id === data.u);
     if (!user || !user.active) return null;
-    return { id: user.id, username: user.username, role: user.role };
+    return {
+      id: user.id,
+      username: user.username,
+      ...(user.email ? { email: user.email } : {}),
+      role: user.role,
+    };
   } catch {
     return null;
   }
@@ -205,10 +259,13 @@ export function sessionUser(req: Request): SessionUser | null {
   return parseToken(readCookie(req, COOKIE_NAME));
 }
 
-export function authenticate(username: string, password: string): StoredUser | null {
+export function authenticate(identifier: string, password: string): StoredUser | null {
   if (!ready) return null;
+  const value = identifier.trim().toLowerCase();
   const user = users.find(
-    (entry) => entry.username.toLowerCase() === username.trim().toLowerCase(),
+    (entry) =>
+      entry.username.toLowerCase() === value ||
+      (entry.email ? entry.email.toLowerCase() === value : false),
   );
   if (!user || !user.active) return null;
   if (!verifyPassword(user, password)) return null;
@@ -224,6 +281,7 @@ export function primaryUsername(): string {
 export async function register(
   usernameInput: string,
   password: string,
+  emailInput: string,
 ): Promise<{ user?: StoredUser; error?: string }> {
   if (!ready) return { error: "Authentication is still starting." };
   const username = usernameInput.trim();
@@ -231,14 +289,33 @@ export async function register(
   if (usernameError) return { error: usernameError };
   const passwordError = validPassword(password);
   if (passwordError) return { error: passwordError };
+  const email = normalizeEmail(emailInput);
+  const emailError = validEmail(email);
+  if (emailError) return { error: emailError };
+  if (users.some((entry) => entry.email?.toLowerCase() === email)) {
+    return { error: "An account already exists for that email. Sign in instead." };
+  }
   if (users.some((entry) => entry.username.toLowerCase() === username.toLowerCase())) {
     return { error: "That username is already taken." };
+  }
+  const invite = allowlist.find((entry) => entry.email === email);
+  if (!invite) {
+    return {
+      error:
+        "That email is not on the invite list. Ask the superadmin to add it in Studio → Users.",
+    };
+  }
+  if (invite.usedBy) {
+    return {
+      error: "That invite has already been used. Sign in with the account it created.",
+    };
   }
 
   const salt = crypto.randomBytes(16).toString("hex");
   const user: StoredUser = {
     id: crypto.randomBytes(8).toString("hex"),
     username,
+    email,
     salt,
     hash: hashPassword(password, salt),
     role: "user",
@@ -246,9 +323,56 @@ export async function register(
     createdAt: new Date().toISOString(),
   };
   users.push(user);
+  invite.usedBy = username;
+  invite.usedAt = new Date().toISOString();
   await persistUsers();
-  console.log(`[auth] created account ${username}`);
+  await persistAllowlist();
+  console.log(`[auth] created account ${username} <${email}>`);
   return { user };
+}
+
+/* --------------------------- allowlist ----------------------------- */
+
+export function listAllowlist(): AllowlistEntry[] {
+  return [...allowlist].sort((a, b) => a.email.localeCompare(b.email));
+}
+
+export async function addAllowlistEmail(input: {
+  email: string;
+  addedBy: string;
+  note?: string;
+}): Promise<{ entry?: AllowlistEntry; error?: string }> {
+  const email = normalizeEmail(input.email);
+  const emailError = validEmail(email);
+  if (emailError) return { error: emailError };
+  if (users.some((entry) => entry.email?.toLowerCase() === email)) {
+    return { error: "That email already has an account." };
+  }
+  const existing = allowlist.find((entry) => entry.email === email);
+  if (existing) {
+    return { error: existing.usedBy ? "That email was already used to register." : "That email is already on the allowlist." };
+  }
+  const entry: AllowlistEntry = {
+    email,
+    addedBy: input.addedBy,
+    addedAt: new Date().toISOString(),
+    ...(input.note?.trim() ? { note: input.note.trim().slice(0, 160) } : {}),
+  };
+  allowlist.push(entry);
+  await persistAllowlist();
+  console.log(`[auth] allowlisted ${email} by ${input.addedBy}`);
+  return { entry };
+}
+
+export async function removeAllowlistEmail(
+  emailInput: string,
+): Promise<{ error?: string }> {
+  const email = normalizeEmail(emailInput);
+  const before = allowlist.length;
+  allowlist = allowlist.filter((entry) => entry.email !== email);
+  if (allowlist.length === before) return { error: "Email not found on the allowlist." };
+  await persistAllowlist();
+  return {};
 }
 
 /* ----------------------------- admin ------------------------------- */
@@ -267,6 +391,7 @@ export async function createUserByAdmin(input: {
   username: string;
   password: string;
   role?: UserRole;
+  email?: string;
 }): Promise<{ user?: PublicUser; error?: string }> {
   const username = input.username.trim();
   const usernameError = validUsername(username);
@@ -276,10 +401,19 @@ export async function createUserByAdmin(input: {
   if (users.some((entry) => entry.username.toLowerCase() === username.toLowerCase())) {
     return { error: "That username is already taken." };
   }
+  const email = input.email ? normalizeEmail(input.email) : "";
+  if (email) {
+    const emailError = validEmail(email);
+    if (emailError) return { error: emailError };
+    if (users.some((entry) => entry.email?.toLowerCase() === email)) {
+      return { error: "That email already has an account." };
+    }
+  }
   const salt = crypto.randomBytes(16).toString("hex");
   const user: StoredUser = {
     id: crypto.randomBytes(8).toString("hex"),
     username,
+    ...(email ? { email } : {}),
     salt,
     hash: hashPassword(input.password, salt),
     role: input.role === "superadmin" ? "superadmin" : "user",
@@ -287,6 +421,14 @@ export async function createUserByAdmin(input: {
     createdAt: new Date().toISOString(),
   };
   users.push(user);
+  if (email) {
+    const invite = allowlist.find((entry) => entry.email === email);
+    if (invite) {
+      invite.usedBy = username;
+      invite.usedAt = new Date().toISOString();
+      await persistAllowlist();
+    }
+  }
   await persistUsers();
   return { user: publicUser(user) };
 }

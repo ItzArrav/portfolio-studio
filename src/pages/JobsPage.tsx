@@ -646,12 +646,6 @@ export default function JobsPage() {
           <div className="studio-nav-actions">
             <AccountMenu />
             <StudioExtras />
-            <a className="studio-live-link" href="/portfolio">
-              View live portfolio <ArrowUpRight size={14} />
-            </a>
-            <Link to="/portfolio" className="btn btn-ghost">
-              The portfolio
-            </Link>
           </div>
         </div>
       </header>
@@ -671,9 +665,6 @@ export default function JobsPage() {
               <div className="jobs-workspace-links">
                 <Link to="/studio/resume" className="jobs-text-link">
                   Tailor r&eacute;sum&eacute;
-                </Link>
-                <Link to="/studio/portfolio" className="jobs-text-link">
-                  Portfolio builder <ArrowUpRight size={11} />
                 </Link>
               </div>
             </header>
@@ -1500,8 +1491,8 @@ export default function JobsPage() {
       <footer className="studio-footer">
         <div className="shell">
           <span>Job search · applications are submitted on the employer's site</span>
-          <Link to="/portfolio">
-            Public portfolio <ArrowUpRight size={13} />
+          <Link to="/studio/resume">
+            Resume builder <ArrowUpRight size={13} />
           </Link>
         </div>
       </footer>

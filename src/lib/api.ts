@@ -1,4 +1,3 @@
-import type { PublicProfile, StudioProfile } from "../shared/profile";
 import type { ResumeBuildResponse } from "../shared/resume";
 import type {
   ApplicationStatus,
@@ -43,11 +42,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export type UserRole = "superadmin" | "user";
 
-export type AuthUser = { id: string; username: string; role: UserRole };
+export type AuthUser = { id: string; username: string; email?: string; role: UserRole };
 
 export type AdminUser = {
   id: string;
   username: string;
+  email?: string;
   role: UserRole;
   active: boolean;
   createdAt: string;
@@ -70,14 +70,47 @@ export async function login(username: string, password: string): Promise<AuthUse
 
 export async function registerAccount(
   username: string,
+  email: string,
   password: string,
 ): Promise<AuthUser> {
   const data = await request<{ user: AuthUser }>("/api/auth/register", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, email, password }),
   });
   return data.user;
+}
+
+export type AllowlistEntry = {
+  email: string;
+  addedBy: string;
+  addedAt: string;
+  note?: string;
+  usedBy?: string;
+  usedAt?: string;
+};
+
+export async function fetchAllowlist(): Promise<AllowlistEntry[]> {
+  const data = await request<{ entries: AllowlistEntry[] }>("/api/admin/allowlist");
+  return data.entries || [];
+}
+
+export async function addAllowlistEmail(input: {
+  email: string;
+  note?: string;
+}): Promise<AllowlistEntry> {
+  const data = await request<{ entry: AllowlistEntry }>("/api/admin/allowlist", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return data.entry;
+}
+
+export async function removeAllowlistEmail(email: string): Promise<void> {
+  await request(`/api/admin/allowlist/${encodeURIComponent(email)}`, {
+    method: "DELETE",
+  });
 }
 
 export async function logout(): Promise<void> {
@@ -93,6 +126,7 @@ export async function createUser(input: {
   username: string;
   password: string;
   role: UserRole;
+  email?: string;
 }): Promise<AdminUser> {
   const data = await request<{ user: AdminUser }>("/api/admin/users", {
     method: "POST",
@@ -116,31 +150,6 @@ export async function updateUser(
 
 export async function deleteUser(id: string): Promise<void> {
   await request(`/api/admin/users/${id}`, { method: "DELETE" });
-}
-
-export type SiteResponse = { profile: PublicProfile | null };
-export type AnalyzeResponse = {
-  profile: StudioProfile;
-  meta: { seconds: number; chunks: number; llm: boolean };
-};
-
-export async function fetchSite(): Promise<SiteResponse> {
-  return request<SiteResponse>("/api/site");
-}
-
-export async function fetchProfile(slug: string): Promise<StudioProfile> {
-  const data = await request<{ profile: StudioProfile }>(`/api/profile/${encodeURIComponent(slug)}`);
-  return data.profile;
-}
-
-export async function analyzeResume(
-  input: { file?: File; text?: string; direction?: string },
-): Promise<AnalyzeResponse> {
-  const form = new FormData();
-  if (input.file) form.append("resume", input.file);
-  if (input.text) form.append("text", input.text);
-  if (input.direction) form.append("direction", input.direction);
-  return request<AnalyzeResponse>("/api/analyze", { method: "POST", body: form });
 }
 
 export async function buildResume(input: {
@@ -168,113 +177,6 @@ export async function buildResume(input: {
     method: "POST",
     body: form,
   });
-}
-
-export async function publishProfile(input: {
-  id: string;
-  slug: string;
-  theme: string;
-  template: string;
-  setAsHome?: boolean;
-}): Promise<{ url: string; slug: string; profile: StudioProfile }> {
-  return request("/api/publish", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-}
-
-export async function updateProfile(
-  id: string,
-  patch: Record<string, unknown>,
-): Promise<StudioProfile> {
-  const data = await request<{ profile: StudioProfile }>(`/api/profile/${id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch),
-  });
-  return data.profile;
-}
-
-export async function deleteDraft(id: string): Promise<void> {
-  await request(`/api/profile/${id}`, { method: "DELETE" });
-}
-
-export type ChatStreamHandlers = {
-  onToken: (token: string) => void;
-  onDone: (sources: string[]) => void;
-  onError: (message: string) => void;
-};
-
-export async function chatStream(
-  slug: string,
-  messages: { role: "user" | "assistant"; content: string }[],
-  handlers: ChatStreamHandlers,
-  signal?: AbortSignal,
-): Promise<void> {
-  const res = await fetch("/api/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ slug, messages }),
-    signal,
-  });
-  if (!res.ok || !res.body) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error((data as any).error || "The AI twin is unavailable right now.");
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let done = false;
-
-  while (!done) {
-    const { value, done: streamDone } = await reader.read();
-    if (streamDone) break;
-    buffer += decoder.decode(value, { stream: true });
-    const events = buffer.split("\n\n");
-    buffer = events.pop() || "";
-    for (const event of events) {
-      const lines = event.split("\n");
-      let type = "message";
-      let data = "";
-      for (const line of lines) {
-        if (line.startsWith("event:")) type = line.slice(6).trim();
-        if (line.startsWith("data:")) data += line.slice(5).trim();
-      }
-      if (!data) continue;
-      let parsed: any;
-      try {
-        parsed = JSON.parse(data);
-      } catch {
-        continue;
-      }
-      if (type === "done") {
-        handlers.onDone(parsed.sources || []);
-        done = true;
-      } else if (type === "error") {
-        handlers.onError(parsed.error || "Something went wrong.");
-        done = true;
-      } else if (parsed.t) {
-        handlers.onToken(parsed.t);
-      }
-    }
-  }
-}
-
-export type Lead = {
-  id: string;
-  slug: string;
-  name: string;
-  email: string;
-  budget: string;
-  message: string;
-  createdAt: string;
-};
-
-export async function fetchLeads(): Promise<Lead[]> {
-  const data = await request<{ leads: Lead[] }>("/api/leads");
-  return data.leads || [];
 }
 
 export async function searchJobs(input: {
@@ -387,18 +289,4 @@ export async function downloadJobAlertSheet(id: string, fallbackName = "job-matc
   link.download = name;
   link.click();
   URL.revokeObjectURL(url);
-}
-
-export async function submitLead(input: {
-  slug: string;
-  name: string;
-  email: string;
-  budget: string;
-  message: string;
-}): Promise<void> {
-  await request("/api/leads", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
 }

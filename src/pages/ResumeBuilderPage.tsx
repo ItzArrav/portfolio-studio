@@ -586,9 +586,6 @@ export default function ResumeBuilderPage() {
               Job search
             </Link>
             <StudioExtras current="resume" />
-            <a className="studio-live-link" href="/portfolio">
-              View portfolio <ArrowUpRight size={14} />
-            </a>
           </div>
         </div>
       </header>
@@ -657,7 +654,7 @@ export default function ResumeBuilderPage() {
 
               <div className="resume-back-links">
                 <Link to="/studio" className="cv-back">
-                  <ArrowLeft size={13} /> Portfolio Studio
+                  <ArrowLeft size={13} /> Job search
                 </Link>
                 <Link to="/studio/jobs" className="cv-back">
                   Job Search <ArrowRight size={13} />

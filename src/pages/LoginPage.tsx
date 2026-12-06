@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { AlertCircle, ArrowRight, Loader2, Lock, User } from "lucide-react";
+import { AlertCircle, ArrowRight, Loader2, Lock, Mail, User } from "lucide-react";
 import { login, registerAccount } from "../lib/api";
 import "./LoginPage.css";
 import LogoMark from "../components/LogoMark";
@@ -10,6 +10,7 @@ type Mode = "login" | "register";
 export default function LoginPage() {
   const [mode, setMode] = useState<Mode>("login");
   const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -34,6 +35,10 @@ export default function LoginPage() {
       setError("Enter your username and password.");
       return;
     }
+    if (mode === "register" && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) {
+      setError("Enter the email address the superadmin invited.");
+      return;
+    }
     if (mode === "register" && password !== confirm) {
       setError("The passwords do not match.");
       return;
@@ -45,7 +50,7 @@ export default function LoginPage() {
     setBusy(true);
     try {
       if (mode === "register") {
-        await registerAccount(username, password);
+        await registerAccount(username, email.trim(), password);
       } else {
         await login(username, password);
       }
@@ -60,10 +65,10 @@ export default function LoginPage() {
     <div className="auth-root" data-theme="ember">
 
       <main className="auth-card">
-        <Link to="/portfolio" className="auth-brand">
+        <Link to="/" className="auth-brand">
           <LogoMark />
           <span className="brand-name">
-            Portfolio <span className="brand-thin">Studio</span>
+            Portfolio <span className="brand-thin">Jobs</span>
           </span>
         </Link>
 
@@ -74,12 +79,12 @@ export default function LoginPage() {
         <p className="auth-lede">
           {mode === "login"
             ? "Profiles, resume builds, job alerts and applications stay under one account."
-            : "Your account gets its own profile list, job searches, applications and alerts."}
+            : "Registration is invite-only. Ask the superadmin to add your email first."}
         </p>
 
         <form className="auth-form" onSubmit={submit}>
           <label className="auth-field">
-            <span>Username</span>
+            <span>{mode === "login" ? "Username or email" : "Username"}</span>
             <div>
               <User size={15} />
               <input
@@ -91,6 +96,23 @@ export default function LoginPage() {
               />
             </div>
           </label>
+          {mode === "register" && (
+            <label className="auth-field">
+              <span>Invited email</span>
+              <div>
+                <Mail size={15} />
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  required
+                />
+              </div>
+            </label>
+          )}
+
           <label className="auth-field">
             <span>Password</span>
             <div>
@@ -149,7 +171,7 @@ export default function LoginPage() {
         </p>
 
         <p className="auth-foot">
-          Sessions last 30 days. <Link to="/portfolio">Back to the portfolio</Link>
+          Sessions last 30 days. <Link to="/">Back to home</Link>
         </p>
       </main>
     </div>

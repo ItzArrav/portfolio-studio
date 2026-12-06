@@ -5,32 +5,7 @@ import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { nanoid } from "nanoid";
-import {
-  analyzeResume,
-  buildRag,
-  extractResume,
-  generateProfile,
-  hasLlm,
-  streamChat,
-} from "./rag.js";
-import {
-  deleteProfile,
-  editProfile,
-  getBySlug,
-  getHome,
-  getById,
-  initStore,
-  insertProfile,
-  listProfiles,
-  publicProfile,
-  readLeads,
-  saveLead,
-  studioProfile,
-  setHome,
-  uniqueSlug,
-  updateProfile,
-} from "./store.js";
-import { DOMAINS, THEMES, type Domain, type Theme } from "../src/shared/profile.js";
+import { extractResume, hasLlm } from "./rag.js";
 import {
   APPLICATION_STATUSES,
   type ApplicationStatus,
@@ -57,15 +32,18 @@ import {
   updateJobAlert,
 } from "./jobAlerts.js";
 import {
+  addAllowlistEmail,
   authenticate,
   clearSessionCookie,
   createUserByAdmin,
   deleteUserByAdmin,
   initAuth,
   isSuperadmin,
+  listAllowlist,
   listUsers,
   primaryUsername,
   register,
+  removeAllowlistEmail,
   sessionUser,
   setSessionCookie,
   updateUserByAdmin,
@@ -254,7 +232,6 @@ app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
     llm: hasLlm(),
-    profiles: listProfiles().length,
     time: new Date().toISOString(),
   });
 });
@@ -295,7 +272,8 @@ app.post(
   ah(async (req, res) => {
     const username = String(req.body?.username || "").slice(0, 120);
     const password = String(req.body?.password || "").slice(0, 200);
-    const created = await register(username, password);
+    const email = String(req.body?.email || "").slice(0, 160);
+    const created = await register(username, password, email);
     if (!created.user) {
       res.status(400).json({ error: created.error || "Could not create the account." });
       return;
@@ -330,6 +308,7 @@ app.post(
       username: String(req.body?.username || ""),
       password: String(req.body?.password || ""),
       role: role as UserRole,
+      email: String(req.body?.email || ""),
     });
     if (!created.user) {
       res.status(400).json({ error: created.error || "Could not create the user." });
@@ -384,112 +363,43 @@ app.delete(
   }),
 );
 
-app.get("/sitemap.xml", (_req, res) => {
-  const base = PUBLIC_URL;
-  const published = listProfiles().filter((p) => p.published);
-  const urls = [
-    `<url><loc>${base}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>`,
-    ...published.map(
-      (p) =>
-        `<url><loc>${base}/p/${p.slug}</loc><lastmod>${p.updatedAt.slice(0, 10)}</lastmod><priority>0.8</priority></url>`,
-    ),
-  ];
-  res.type("application/xml").send(
-    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join("")}</urlset>`,
-  );
-});
-
-app.get("/api/site", (_req, res) => {
-  const home = getHome();
-  res.json({ profile: home ? publicProfile(home) : null });
-});
-
-app.get("/api/profile/:slug", (req, res) => {
-  const profile = getBySlug(String(req.params.slug));
-  if (!profile) {
-    res.status(404).json({ error: "Portfolio not found." });
-    return;
-  }
-  if (!profile.published && ownerOf(req) !== (profile.owner || primaryUsername())) {
-    res.status(404).json({ error: "Portfolio not found." });
-    return;
-  }
-  res.json({
-    profile:
-      isStudio(req) && ownerOf(req) === (profile.owner || primaryUsername())
-        ? studioProfile(profile)
-        : publicProfile(profile),
-  });
-});
-
-app.get("/api/profiles", requireStudio, (req, res) => {
-  res.json({
-    profiles: listProfiles(ownerOf(req)).map((p) => ({
-      id: p.id,
-      slug: p.slug,
-      name: p.identity.name,
-      headline: p.identity.headline,
-      theme: p.theme,
-      published: p.published,
-      createdAt: p.createdAt,
-      ats: p.analysis.ats,
-    })),
-    home: ownerOf(req) === primaryUsername() ? getHome()?.slug ?? null : null,
-  });
+app.get("/api/admin/allowlist", requireSuperadmin, (_req, res) => {
+  res.json({ entries: listAllowlist() });
 });
 
 app.post(
-  "/api/analyze",
-  requireStudio,
-  rateLimit("analyze", 6, 60 * 60 * 1000),
-  upload.single("resume"),
+  "/api/admin/allowlist",
+  requireSuperadmin,
+  rateLimit("admin-allowlist", 60, 60 * 60 * 1000),
   ah(async (req, res) => {
-    const started = Date.now();
-    let text = "";
-    let filename = "pasted-resume.txt";
-
-    if (req.file) {
-      filename = req.file.originalname.slice(0, 120);
-      try {
-        text = await extractResume(req.file.buffer, req.file.originalname);
-      } catch (err) {
-        res.status(422).json({ error: (err as Error).message });
-        return;
-      }
-    } else if (typeof req.body?.text === "string" && req.body.text.trim().length > 120) {
-      text = req.body.text.replace(/\r\n?/g, "\n").trim().slice(0, 60_000);
-    } else {
-      res.status(400).json({ error: "Upload a resume file or paste at least a few lines of resume text." });
+    const actor = sessionUser(req);
+    if (!actor) {
+      res.status(401).json({ error: "Not signed in." });
       return;
     }
-
-    console.log(`[analyze] ${filename} (${text.length} chars, llm=${hasLlm()})`);
-    const rawDirection = String(req.body?.direction || "");
-    const direction = (DOMAINS as readonly string[]).includes(rawDirection)
-      ? (rawDirection as Domain)
-      : undefined;
-    const profile = await generateProfile(text, direction);
-    const analysis = analyzeResume(text, profile);
-    const { chunks } = await buildRag(text);
-    const words = text.split(/\s+/).filter(Boolean).length;
-
-    const stored = await insertProfile({
-      profile,
-      analysis,
-      rag: chunks,
-      resumeText: text,
-      file: filename,
-      words,
-      owner: ownerOf(req),
+    const result = await addAllowlistEmail({
+      email: String(req.body?.email || ""),
+      note: typeof req.body?.note === "string" ? req.body.note : "",
+      addedBy: actor.username,
     });
+    if (!result.entry) {
+      res.status(400).json({ error: result.error || "Could not add that email." });
+      return;
+    }
+    res.json({ entry: result.entry });
+  }),
+);
 
-    console.log(
-      `[analyze] ${stored.slug} ready in ${Math.round((Date.now() - started) / 1000)}s · ATS ${analysis.ats} · ${chunks.length} chunks`,
-    );
-    res.json({
-      profile: studioProfile(stored),
-      meta: { seconds: Math.round((Date.now() - started) / 1000), chunks: chunks.length, llm: hasLlm() },
-    });
+app.delete(
+  "/api/admin/allowlist/:email",
+  requireSuperadmin,
+  ah(async (req, res) => {
+    const result = await removeAllowlistEmail(String(req.params.email || ""));
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
   }),
 );
 
@@ -845,192 +755,6 @@ app.get(
   }),
 );
 
-app.post(
-  "/api/publish",
-  requireStudio,
-  ah(async (req, res) => {
-    const { id, slug, theme, template, setAsHome } = req.body || {};
-    if (!id || typeof id !== "string") {
-      res.status(400).json({ error: "Missing profile id." });
-      return;
-    }
-    const profile = getById(id, ownerOf(req));
-    if (!profile) {
-      res.status(404).json({ error: "Draft not found." });
-      return;
-    }
-    let nextSlug = profile.slug;
-    if (typeof slug === "string" && slug.trim()) {
-      if (!/^[a-z0-9][a-z0-9-]{2,38}[a-z0-9]$/.test(slug)) {
-        res.status(400).json({ error: "Use 4–40 lowercase letters, numbers and hyphens for the URL." });
-        return;
-      }
-      nextSlug = uniqueSlug(slug, profile.id);
-    }
-    const nextTheme: Theme = THEMES.includes(theme) ? theme : profile.theme;
-    const nextTemplate = ["editorial", "index", "poster", "gallery"].includes(template)
-      ? template
-      : profile.template;
-    const updated = await updateProfile(profile.id, {
-      slug: nextSlug,
-      theme: nextTheme,
-      template: nextTemplate,
-      published: true,
-    });
-    if (!updated) {
-      res.status(500).json({ error: "Could not publish." });
-      return;
-    }
-    if (setAsHome !== false && ownerOf(req) === primaryUsername()) await setHome(updated.slug);
-    const url = `${PUBLIC_URL}/p/${updated.slug}`;
-    res.json({ profile: studioProfile(updated), url, slug: updated.slug, home: getHome()?.slug });
-  }),
-);
-
-app.patch(
-  "/api/profile/:id",
-  requireStudio,
-  ah(async (req, res) => {
-    const body = req.body || {};
-    const theme = THEMES.includes(body.theme) ? (body.theme as Theme) : undefined;
-    const owned = getById(String(req.params.id), ownerOf(req));
-    if (!owned) {
-      res.status(404).json({ error: "Draft not found." });
-      return;
-    }
-    const updated = await editProfile(String(req.params.id), {
-      name: body.name,
-      headline: body.headline,
-      summary: body.summary,
-      email: body.email,
-      location: body.location,
-      availability: body.availability,
-      tagline: body.tagline,
-      theme,
-      template: ["editorial", "index", "poster", "gallery"].includes(body.template)
-        ? body.template
-        : undefined,
-      slug: typeof body.slug === "string" && body.slug.trim() ? body.slug : undefined,
-    });
-    if (!updated) {
-      res.status(404).json({ error: "Draft not found." });
-      return;
-    }
-    if (body.setAsHome === true && updated.published && ownerOf(req) === primaryUsername()) await setHome(updated.slug);
-    res.json({ profile: studioProfile(updated) });
-  }),
-);
-
-app.delete(
-  "/api/profile/:id",
-  requireStudio,
-  ah(async (req, res) => {
-    const owned = getById(String(req.params.id), ownerOf(req));
-    if (!owned) {
-      res.status(404).json({ error: "Draft not found." });
-      return;
-    }
-    const ok = await deleteProfile(String(req.params.id));
-    res.json({ ok });
-  }),
-);
-
-app.post(
-  "/api/chat",
-  rateLimit("chat", 40, 60 * 60 * 1000),
-  ah(async (req, res) => {
-    const { slug, messages } = req.body || {};
-    const profile = getBySlug(String(slug || ""));
-    if (!profile || (!profile.published && !isStudio(req))) {
-      res.status(404).json({ error: "Portfolio not found." });
-      return;
-    }
-    if (!Array.isArray(messages) || !messages.length) {
-      res.status(400).json({ error: "Ask a question first." });
-      return;
-    }
-    const history = messages
-      .filter((m: any) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
-      .slice(-8)
-      .map((m: any) => ({ role: m.role, content: m.content.slice(0, 1200) }));
-    if (!history.length || history[history.length - 1].role !== "user") {
-      res.status(400).json({ error: "The last message must be from you." });
-      return;
-    }
-
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    const heartbeat = setInterval(() => res.write(": ping\n\n"), 15_000);
-    let closed = false;
-    res.on("close", () => {
-      closed = true;
-      clearInterval(heartbeat);
-    });
-
-    try {
-      const result = await streamChat(profile, profile.rag, history, (token) => {
-        if (!closed) res.write(`data: ${JSON.stringify({ t: token })}\n\n`);
-      });
-      if (!closed) {
-        res.write(`event: done\ndata: ${JSON.stringify({ sources: result.sources })}\n\n`);
-        res.end();
-      }
-    } catch (err) {
-      console.error("[chat] failed:", (err as Error).message);
-      if (!closed) {
-        res.write(
-          `event: error\ndata: ${JSON.stringify({
-            error: "The AI twin is taking a breather. Please try again or email directly.",
-          })}\n\n`,
-        );
-        res.end();
-      }
-    } finally {
-      clearInterval(heartbeat);
-    }
-  }),
-);
-
-app.get("/api/leads", requireStudio, ah(async (req, res) => {
-  const slugs = new Set(listProfiles(ownerOf(req)).map((profile) => profile.slug));
-  const leads = (await readLeads()).filter((lead) => slugs.has(lead.slug));
-  res.json({ leads });
-}));
-
-app.post(
-  "/api/leads",
-  rateLimit("leads", 10, 60 * 60 * 1000),
-  ah(async (req, res) => {
-    const { slug, name, email, budget, message } = req.body || {};
-    if (!name || String(name).trim().length < 2) {
-      res.status(400).json({ error: "Please add your name." });
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || ""))) {
-      res.status(400).json({ error: "Please add a valid email." });
-      return;
-    }
-    if (!message || String(message).trim().length < 12) {
-      res.status(400).json({ error: "Tell me a little about the project." });
-      return;
-    }
-    const profile = getBySlug(String(slug || ""));
-    await saveLead({
-      slug: profile?.slug || "unknown",
-      name: String(name).slice(0, 100),
-      email: String(email).slice(0, 160),
-      budget: String(budget || "Not specified").slice(0, 60),
-      message: String(message).slice(0, 3000),
-      ip: req.ip || "unknown",
-    });
-    res.json({ ok: true });
-  }),
-);
-
 /* ---------------------------- static app ---------------------------- */
 
 const dist = path.resolve("dist");
@@ -1083,7 +807,6 @@ app.use(
 
 async function start() {
   await initAuth();
-  await initStore();
   app.listen(PORT, HOST, () => {
     console.log(`[server] ${isProd ? "production" : "development"} on http://${HOST}:${PORT}`);
     console.log(`[server] public url ${PUBLIC_URL}`);
