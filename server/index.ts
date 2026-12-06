@@ -32,18 +32,15 @@ import {
   updateJobAlert,
 } from "./jobAlerts.js";
 import {
-  addAllowlistEmail,
   authenticate,
   clearSessionCookie,
   createUserByAdmin,
   deleteUserByAdmin,
   initAuth,
   isSuperadmin,
-  listAllowlist,
   listUsers,
   primaryUsername,
   register,
-  removeAllowlistEmail,
   sessionUser,
   setSessionCookie,
   updateUserByAdmin,
@@ -272,8 +269,7 @@ app.post(
   ah(async (req, res) => {
     const username = String(req.body?.username || "").slice(0, 120);
     const password = String(req.body?.password || "").slice(0, 200);
-    const email = String(req.body?.email || "").slice(0, 160);
-    const created = await register(username, password, email);
+    const created = await register(username, password);
     if (!created.user) {
       res.status(400).json({ error: created.error || "Could not create the account." });
       return;
@@ -355,46 +351,6 @@ app.delete(
       return;
     }
     const result = await deleteUserByAdmin(actor, String(req.params.id));
-    if (result.error) {
-      res.status(400).json({ error: result.error });
-      return;
-    }
-    res.json({ ok: true });
-  }),
-);
-
-app.get("/api/admin/allowlist", requireSuperadmin, (_req, res) => {
-  res.json({ entries: listAllowlist() });
-});
-
-app.post(
-  "/api/admin/allowlist",
-  requireSuperadmin,
-  rateLimit("admin-allowlist", 60, 60 * 60 * 1000),
-  ah(async (req, res) => {
-    const actor = sessionUser(req);
-    if (!actor) {
-      res.status(401).json({ error: "Not signed in." });
-      return;
-    }
-    const result = await addAllowlistEmail({
-      email: String(req.body?.email || ""),
-      note: typeof req.body?.note === "string" ? req.body.note : "",
-      addedBy: actor.username,
-    });
-    if (!result.entry) {
-      res.status(400).json({ error: result.error || "Could not add that email." });
-      return;
-    }
-    res.json({ entry: result.entry });
-  }),
-);
-
-app.delete(
-  "/api/admin/allowlist/:email",
-  requireSuperadmin,
-  ah(async (req, res) => {
-    const result = await removeAllowlistEmail(String(req.params.email || ""));
     if (result.error) {
       res.status(400).json({ error: result.error });
       return;

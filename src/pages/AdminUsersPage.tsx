@@ -6,23 +6,17 @@ import {
   Check,
   KeyRound,
   Loader2,
-  Mail,
-  Plus,
   Shield,
   Trash2,
   UserPlus,
 } from "lucide-react";
 import {
-  addAllowlistEmail,
   createUser,
   deleteUser,
-  fetchAllowlist,
   fetchMe,
   fetchUsers,
-  removeAllowlistEmail,
   updateUser,
   type AdminUser,
-  type AllowlistEntry,
   type UserRole,
 } from "../lib/api";
 import "./AdminUsersPage.css";
@@ -39,18 +33,14 @@ export default function AdminUsersPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<UserRole>("user");
-  const [allowlist, setAllowlist] = useState<AllowlistEntry[]>([]);
-  const [allowEmail, setAllowEmail] = useState("");
-  const [allowNote, setAllowNote] = useState("");
 
   useEffect(() => {
     let alive = true;
-    Promise.all([fetchUsers(), fetchMe(), fetchAllowlist()])
-      .then(([list, me, allowed]) => {
+    Promise.all([fetchUsers(), fetchMe()])
+      .then(([list, me]) => {
         if (!alive) return;
         setUsers(list);
         setMeId(me.id);
-        setAllowlist(allowed);
       })
       .catch((err) => alive && setError((err as Error).message))
       .finally(() => alive && setLoading(false));
@@ -76,42 +66,6 @@ export default function AdminUsersPage() {
       setPassword("");
       setRole("user");
       setNotice(`Created ${user.username}.`);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy("");
-    }
-  }
-
-  async function addAllowed(event: FormEvent) {
-    event.preventDefault();
-    setError("");
-    setNotice("");
-    setBusy("allow");
-    try {
-      const entry = await addAllowlistEmail({ email: allowEmail, note: allowNote });
-      setAllowlist((current) =>
-        [...current, entry].sort((a, b) => a.email.localeCompare(b.email)),
-      );
-      setAllowEmail("");
-      setAllowNote("");
-      setNotice(`Allowlisted ${entry.email}. They can now create an account.`);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy("");
-    }
-  }
-
-  async function removeAllowed(entry: AllowlistEntry) {
-    if (!window.confirm(`Remove ${entry.email} from the allowlist?`)) return;
-    setError("");
-    setNotice("");
-    setBusy(`allow:${entry.email}`);
-    try {
-      await removeAllowlistEmail(entry.email);
-      setAllowlist((current) => current.filter((item) => item.email !== entry.email));
-      setNotice(`Removed ${entry.email}.`);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -188,75 +142,6 @@ export default function AdminUsersPage() {
             searches, applications and alerts.
           </p>
         </header>
-
-        <section className="admin-allow">
-          <div className="admin-allow-head">
-            <div>
-              <h2>Email allowlist</h2>
-              <p>
-                Only these emails can create their own account. Adding an email does not
-                create the account; the person still signs up with their own password.
-              </p>
-            </div>
-            <span className="admin-allow-count">
-              {allowlist.filter((entry) => !entry.usedBy).length} available
-            </span>
-          </div>
-          <form className="admin-allow-form" onSubmit={addAllowed}>
-            <div>
-              <Mail size={15} />
-              <input
-                type="email"
-                value={allowEmail}
-                onChange={(event) => setAllowEmail(event.target.value)}
-                placeholder="person@example.com"
-                autoComplete="off"
-                required
-              />
-            </div>
-            <input
-              value={allowNote}
-              onChange={(event) => setAllowNote(event.target.value)}
-              placeholder="Note (optional)"
-              className="admin-allow-note-input"
-            />
-            <button type="submit" disabled={busy === "allow"}>
-              {busy === "allow" ? <Loader2 className="spin" size={14} /> : <Plus size={14} />}
-              Add email
-            </button>
-          </form>
-          {allowlist.length ? (
-            <ul className="admin-allow-list">
-              {allowlist.map((entry) => (
-                <li key={entry.email} className={entry.usedBy ? "is-used" : ""}>
-                  <div>
-                    <strong>{entry.email}</strong>
-                    {entry.note && <span className="admin-allow-note">{entry.note}</span>}
-                  </div>
-                  <div className="admin-allow-meta">
-                    {entry.usedBy ? (
-                      <span className="admin-allow-badge">Used by {entry.usedBy}</span>
-                    ) : (
-                      <span className="admin-allow-badge is-open">Available</span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => removeAllowed(entry)}
-                      disabled={busy === `allow:${entry.email}`}
-                      title="Remove from allowlist"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="admin-allow-empty">
-              No emails yet. Self-registration is closed until you add one.
-            </p>
-          )}
-        </section>
 
         <form className="admin-create" onSubmit={create}>
           <label>

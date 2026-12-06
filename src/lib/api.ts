@@ -70,47 +70,14 @@ export async function login(username: string, password: string): Promise<AuthUse
 
 export async function registerAccount(
   username: string,
-  email: string,
   password: string,
 ): Promise<AuthUser> {
   const data = await request<{ user: AuthUser }>("/api/auth/register", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, email, password }),
+    body: JSON.stringify({ username, password }),
   });
   return data.user;
-}
-
-export type AllowlistEntry = {
-  email: string;
-  addedBy: string;
-  addedAt: string;
-  note?: string;
-  usedBy?: string;
-  usedAt?: string;
-};
-
-export async function fetchAllowlist(): Promise<AllowlistEntry[]> {
-  const data = await request<{ entries: AllowlistEntry[] }>("/api/admin/allowlist");
-  return data.entries || [];
-}
-
-export async function addAllowlistEmail(input: {
-  email: string;
-  note?: string;
-}): Promise<AllowlistEntry> {
-  const data = await request<{ entry: AllowlistEntry }>("/api/admin/allowlist", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  return data.entry;
-}
-
-export async function removeAllowlistEmail(email: string): Promise<void> {
-  await request(`/api/admin/allowlist/${encodeURIComponent(email)}`, {
-    method: "DELETE",
-  });
 }
 
 export async function logout(): Promise<void> {

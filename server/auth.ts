@@ -5,7 +5,6 @@ import type { Request, Response } from "express";
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || "data");
 const USERS_FILE = path.join(DATA_DIR, "users.json");
-const ALLOWLIST_FILE = path.join(DATA_DIR, "allowlist.json");
 const SECRET_FILE = path.join(DATA_DIR, "auth-secret");
 const COOKIE_NAME = "portfolio_session";
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -41,17 +40,7 @@ export type PublicUser = {
   lastLoginAt?: string;
 };
 
-export type AllowlistEntry = {
-  email: string;
-  addedBy: string;
-  addedAt: string;
-  note?: string;
-  usedBy?: string;
-  usedAt?: string;
-};
-
 let users: StoredUser[] = [];
-let allowlist: AllowlistEntry[] = [];
 let secret = "";
 let ready = false;
 let writeChain: Promise<void> = Promise.resolve();
@@ -91,16 +80,6 @@ function persistUsers(): Promise<void> {
   return writeChain;
 }
 
-function persistAllowlist(): Promise<void> {
-  const payload = JSON.stringify(allowlist, null, 2);
-  writeChain = writeChain.then(async () => {
-    const tmp = `${ALLOWLIST_FILE}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, payload, { encoding: "utf8", mode: 0o600 });
-    await fs.rename(tmp, ALLOWLIST_FILE);
-  });
-  return writeChain;
-}
-
 function normalizeEmail(value: string): string {
   return value.trim().toLowerCase();
 }
@@ -135,17 +114,6 @@ export async function initAuth(): Promise<void> {
     users = Array.isArray(parsed) ? parsed : [];
   } catch {
     users = [];
-  }
-
-  try {
-    const parsedAllowlist = JSON.parse(await fs.readFile(ALLOWLIST_FILE, "utf8"));
-    allowlist = Array.isArray(parsedAllowlist)
-      ? parsedAllowlist
-          .filter((entry: any) => entry && typeof entry.email === "string")
-          .map((entry: any) => ({ ...entry, email: normalizeEmail(entry.email) }))
-      : [];
-  } catch {
-    allowlist = [];
   }
 
   if (!users.length) {
@@ -281,7 +249,6 @@ export function primaryUsername(): string {
 export async function register(
   usernameInput: string,
   password: string,
-  emailInput: string,
 ): Promise<{ user?: StoredUser; error?: string }> {
   if (!ready) return { error: "Authentication is still starting." };
   const username = usernameInput.trim();
@@ -289,33 +256,14 @@ export async function register(
   if (usernameError) return { error: usernameError };
   const passwordError = validPassword(password);
   if (passwordError) return { error: passwordError };
-  const email = normalizeEmail(emailInput);
-  const emailError = validEmail(email);
-  if (emailError) return { error: emailError };
-  if (users.some((entry) => entry.email?.toLowerCase() === email)) {
-    return { error: "An account already exists for that email. Sign in instead." };
-  }
   if (users.some((entry) => entry.username.toLowerCase() === username.toLowerCase())) {
     return { error: "That username is already taken." };
-  }
-  const invite = allowlist.find((entry) => entry.email === email);
-  if (!invite) {
-    return {
-      error:
-        "That email is not on the invite list. Ask the superadmin to add it in Studio → Users.",
-    };
-  }
-  if (invite.usedBy) {
-    return {
-      error: "That invite has already been used. Sign in with the account it created.",
-    };
   }
 
   const salt = crypto.randomBytes(16).toString("hex");
   const user: StoredUser = {
     id: crypto.randomBytes(8).toString("hex"),
     username,
-    email,
     salt,
     hash: hashPassword(password, salt),
     role: "user",
@@ -323,56 +271,9 @@ export async function register(
     createdAt: new Date().toISOString(),
   };
   users.push(user);
-  invite.usedBy = username;
-  invite.usedAt = new Date().toISOString();
   await persistUsers();
-  await persistAllowlist();
-  console.log(`[auth] created account ${username} <${email}>`);
+  console.log(`[auth] created account ${username}`);
   return { user };
-}
-
-/* --------------------------- allowlist ----------------------------- */
-
-export function listAllowlist(): AllowlistEntry[] {
-  return [...allowlist].sort((a, b) => a.email.localeCompare(b.email));
-}
-
-export async function addAllowlistEmail(input: {
-  email: string;
-  addedBy: string;
-  note?: string;
-}): Promise<{ entry?: AllowlistEntry; error?: string }> {
-  const email = normalizeEmail(input.email);
-  const emailError = validEmail(email);
-  if (emailError) return { error: emailError };
-  if (users.some((entry) => entry.email?.toLowerCase() === email)) {
-    return { error: "That email already has an account." };
-  }
-  const existing = allowlist.find((entry) => entry.email === email);
-  if (existing) {
-    return { error: existing.usedBy ? "That email was already used to register." : "That email is already on the allowlist." };
-  }
-  const entry: AllowlistEntry = {
-    email,
-    addedBy: input.addedBy,
-    addedAt: new Date().toISOString(),
-    ...(input.note?.trim() ? { note: input.note.trim().slice(0, 160) } : {}),
-  };
-  allowlist.push(entry);
-  await persistAllowlist();
-  console.log(`[auth] allowlisted ${email} by ${input.addedBy}`);
-  return { entry };
-}
-
-export async function removeAllowlistEmail(
-  emailInput: string,
-): Promise<{ error?: string }> {
-  const email = normalizeEmail(emailInput);
-  const before = allowlist.length;
-  allowlist = allowlist.filter((entry) => entry.email !== email);
-  if (allowlist.length === before) return { error: "Email not found on the allowlist." };
-  await persistAllowlist();
-  return {};
 }
 
 /* ----------------------------- admin ------------------------------- */
@@ -421,14 +322,6 @@ export async function createUserByAdmin(input: {
     createdAt: new Date().toISOString(),
   };
   users.push(user);
-  if (email) {
-    const invite = allowlist.find((entry) => entry.email === email);
-    if (invite) {
-      invite.usedBy = username;
-      invite.usedAt = new Date().toISOString();
-      await persistAllowlist();
-    }
-  }
   await persistUsers();
   return { user: publicUser(user) };
 }

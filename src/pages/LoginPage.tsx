@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { AlertCircle, ArrowRight, Loader2, Lock, Mail, User } from "lucide-react";
+import { AlertCircle, ArrowRight, Loader2, Lock, User } from "lucide-react";
 import { login, registerAccount } from "../lib/api";
 import "./LoginPage.css";
 import LogoMark from "../components/LogoMark";
@@ -10,7 +10,6 @@ type Mode = "login" | "register";
 export default function LoginPage() {
   const [mode, setMode] = useState<Mode>("login");
   const [username, setUsername] = useState("");
-  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -35,10 +34,6 @@ export default function LoginPage() {
       setError("Enter your username and password.");
       return;
     }
-    if (mode === "register" && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) {
-      setError("Enter the email address the superadmin invited.");
-      return;
-    }
     if (mode === "register" && password !== confirm) {
       setError("The passwords do not match.");
       return;
@@ -50,7 +45,7 @@ export default function LoginPage() {
     setBusy(true);
     try {
       if (mode === "register") {
-        await registerAccount(username, email.trim(), password);
+        await registerAccount(username, password);
       } else {
         await login(username, password);
       }
@@ -79,12 +74,12 @@ export default function LoginPage() {
         <p className="auth-lede">
           {mode === "login"
             ? "Profiles, resume builds, job alerts and applications stay under one account."
-            : "Registration is invite-only. Ask the superadmin to add your email first."}
+            : "Create an account with a username and password."}
         </p>
 
         <form className="auth-form" onSubmit={submit}>
           <label className="auth-field">
-            <span>{mode === "login" ? "Username or email" : "Username"}</span>
+            <span>Username</span>
             <div>
               <User size={15} />
               <input
@@ -96,23 +91,6 @@ export default function LoginPage() {
               />
             </div>
           </label>
-          {mode === "register" && (
-            <label className="auth-field">
-              <span>Invited email</span>
-              <div>
-                <Mail size={15} />
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  autoComplete="email"
-                  placeholder="you@example.com"
-                  required
-                />
-              </div>
-            </label>
-          )}
-
           <label className="auth-field">
             <span>Password</span>
             <div>
