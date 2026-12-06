@@ -80,7 +80,7 @@ const PUBLIC_URL = (
 const STUDIO_KEY = process.env.STUDIO_KEY || "";
 const isProd = process.env.NODE_ENV === "production";
 
-if (!STUDIO_KEY) console.warn("[server] STUDIO_KEY is empty — studio mutations are open. Set one in .env.");
+if (!STUDIO_KEY) console.log("[server] no shared STUDIO_KEY — access uses account sessions");
 if (!hasLlm()) console.warn("[server] No LLM key found — using deterministic fallback generation and local embeddings.");
 
 const app = express();
