@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { fetchMe } from "../lib/api";
 import "./LandingPage.css";
+import LogoMark from "../components/LogoMark";
 
 const SOURCES = [
   "Remotive",
@@ -43,7 +44,7 @@ export default function LandingPage() {
       <header className="landing-nav">
         <div className="landing-shell landing-nav-inner">
           <Link to="/" className="landing-brand">
-            <span className="landing-mark" aria-hidden="true" />
+            <LogoMark className="landing-mark" />
             Portfolio <span>Jobs</span>
           </Link>
           <nav className="landing-links" aria-label="Main">

@@ -4800,3 +4800,22 @@ select option:focus {
     transform: translateX(0);
   }
 }
+
+/* uploaded brand mark */
+.has-logo {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+}
+
+.has-logo::after {
+  display: none !important;
+}
+
+.has-logo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}

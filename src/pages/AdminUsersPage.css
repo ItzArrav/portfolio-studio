@@ -35,10 +35,10 @@
 }
 
 .admin-mark {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  background: #d94f2b;
+  width: 28px;
+  height: 28px;
+  display: inline-block;
+  flex: none;
 }
 
 .admin-nav nav {

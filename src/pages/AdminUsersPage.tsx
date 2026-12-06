@@ -20,6 +20,7 @@ import {
   type UserRole,
 } from "../lib/api";
 import "./AdminUsersPage.css";
+import LogoMark from "../components/LogoMark";
 
 export default function AdminUsersPage() {
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -117,7 +118,7 @@ export default function AdminUsersPage() {
       <header className="admin-nav">
         <div className="admin-shell admin-nav-inner">
           <Link to="/studio" className="admin-brand">
-            <span className="admin-mark" />
+            <LogoMark className="admin-mark" />
             Portfolio Jobs
           </Link>
           <nav>

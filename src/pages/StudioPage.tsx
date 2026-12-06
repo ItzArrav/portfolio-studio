@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import "./StudioPage.css";
 import AccountMenu from "../components/AccountMenu";
+import LogoMark from "../components/LogoMark";
 import StudioExtras from "../components/StudioExtras";
 import "./StudioPro.css";
 import type { PublicProfile, StudioProfile, Theme } from "../shared/profile";
@@ -303,9 +304,7 @@ export default function StudioPage() {
       <header className="studio-nav">
         <div className="shell studio-nav-inner">
           <Link to="/studio" className="brand">
-            <span className="brand-mark">
-              <span className="brand-mark-core" />
-            </span>
+            <LogoMark />
             <span className="brand-name">
               Portfolio <span className="brand-thin">Studio</span>
             </span>

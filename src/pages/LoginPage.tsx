@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AlertCircle, ArrowRight, Loader2, Lock, User } from "lucide-react";
 import { login, registerAccount } from "../lib/api";
 import "./LoginPage.css";
+import LogoMark from "../components/LogoMark";
 
 type Mode = "login" | "register";
 
@@ -60,9 +61,7 @@ export default function LoginPage() {
 
       <main className="auth-card">
         <Link to="/portfolio" className="auth-brand">
-          <span className="brand-mark">
-            <span className="brand-mark-core" />
-          </span>
+          <LogoMark />
           <span className="brand-name">
             Portfolio <span className="brand-thin">Studio</span>
           </span>
