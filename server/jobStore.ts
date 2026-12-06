@@ -1,0 +1,99 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import type { JobApplication, JobRun, ApplicationStatus } from "../src/shared/jobs.js";
+import { primaryUsername } from "./auth.js";
+
+const DATA_DIR = path.resolve(process.env.DATA_DIR || "data");
+const RUNS_FILE = path.join(DATA_DIR, "jobRuns.json");
+const APPS_FILE = path.join(DATA_DIR, "applications.json");
+const RUN_TTL = 7 * 24 * 60 * 60 * 1000;
+const APP_TTL = 30 * 24 * 60 * 60 * 1000;
+let chain: Promise<void> = Promise.resolve();
+
+async function readArray<T>(file: string, ttl: number): Promise<T[]> {
+  try {
+    const raw = await fs.readFile(file, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - ttl;
+    return parsed.filter((item: any) => item?.createdAt && new Date(item.createdAt).getTime() > cutoff);
+  } catch {
+    return [];
+  }
+}
+
+async function writeArray(file: string, items: unknown[]): Promise<void> {
+  const payload = JSON.stringify(items);
+  chain = chain.then(async () => {
+    await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, payload, { encoding: "utf8", mode: 0o600 });
+    await fs.rename(tmp, file);
+  });
+  await chain;
+}
+
+export async function saveRun(run: JobRun): Promise<void> {
+  const runs = await readArray<JobRun>(RUNS_FILE, RUN_TTL);
+  runs.unshift(run);
+  await writeArray(RUNS_FILE, runs.slice(0, 25));
+}
+
+export async function getRun(id: string, owner?: string): Promise<JobRun | undefined> {
+  const runs = await readArray<JobRun>(RUNS_FILE, RUN_TTL);
+  const run = runs.find((entry) => entry.id === id);
+  if (!run) return undefined;
+  return !owner || (run.owner || primaryUsername()) === owner ? run : undefined;
+}
+
+export async function listApplications(owner?: string): Promise<JobApplication[]> {
+  const apps = await readArray<JobApplication>(APPS_FILE, APP_TTL);
+  return apps
+    .filter((app) => !owner || (app.owner || primaryUsername()) === owner)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function saveApplication(app: JobApplication): Promise<void> {
+  const apps = await readArray<JobApplication>(APPS_FILE, APP_TTL);
+  const index = apps.findIndex((item) => item.job.url === app.job.url);
+  if (index >= 0) {
+    apps[index] = { ...apps[index], ...app, id: apps[index].id, createdAt: apps[index].createdAt };
+  } else {
+    apps.unshift(app);
+  }
+  await writeArray(APPS_FILE, apps.slice(0, 200));
+}
+
+export async function getApplication(
+  id: string,
+  owner?: string,
+): Promise<JobApplication | undefined> {
+  const apps = await readArray<JobApplication>(APPS_FILE, APP_TTL);
+  const app = apps.find((entry) => entry.id === id);
+  if (!app) return undefined;
+  return !owner || (app.owner || primaryUsername()) === owner ? app : undefined;
+}
+
+export async function updateApplication(
+  id: string,
+  patch: { status?: ApplicationStatus; coverLetter?: string },
+  owner?: string,
+): Promise<JobApplication | undefined> {
+  const apps = await readArray<JobApplication>(APPS_FILE, APP_TTL);
+  const index = apps.findIndex(
+    (app) =>
+      app.id === id && (!owner || (app.owner || primaryUsername()) === owner),
+  );
+  if (index < 0) return undefined;
+  const app = apps[index];
+  if (patch.status) {
+    app.status = patch.status;
+    if (patch.status === "applied" && !app.appliedAt) app.appliedAt = new Date().toISOString();
+  }
+  if (typeof patch.coverLetter === "string") {
+    app.coverLetter = patch.coverLetter.slice(0, 8000);
+  }
+  app.updatedAt = new Date().toISOString();
+  await writeArray(APPS_FILE, apps);
+  return app;
+}

@@ -1,0 +1,28 @@
+[Unit]
+Description=Portfolio Studio (résumé → 3D portfolio + LangChain RAG)
+Documentation=https://portfolio.myadbloc.duckdns.org
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/portfolio
+Environment=NODE_ENV=production
+Environment=PATH=/home/ubuntu/.nvm/versions/node/v24.22.0/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/home/ubuntu/portfolio/.env
+ExecStart=/home/ubuntu/.nvm/versions/node/v24.22.0/bin/node /home/ubuntu/portfolio/node_modules/tsx/dist/cli.mjs /home/ubuntu/portfolio/server/index.ts
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGINT
+NoNewPrivileges=true
+PrivateTmp=true
+LimitNOFILE=65535
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=portfolio
+
+[Install]
+WantedBy=multi-user.target

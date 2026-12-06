@@ -1,0 +1,1611 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Briefcase,
+  Building2,
+  Check,
+  ChevronDown,
+  CalendarClock,
+  Clock,
+  Copy,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  Filter,
+  Info,
+  Loader2,
+  Lock,
+  Mail,
+  MapPin,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  TriangleAlert,
+  UploadCloud,
+  X,
+} from "lucide-react";
+import type {
+  ApplicationStatus,
+  Job,
+  JobAlert,
+  JobApplication,
+  JobPreferences,
+  JobSearchResult,
+  MatchedJob,
+} from "../shared/jobs";
+import { APPLICATION_STATUSES } from "../shared/jobs";
+import {
+  createJobAlert,
+  deleteJobAlert,
+  downloadJobAlertSheet,
+  fetchApplications,
+  fetchJobAlerts,
+  prepareApplication,
+  runJobAlert,
+  searchJobs,
+  updateApplication,
+  updateJobAlert,
+} from "../lib/api";
+import "./StudioPage.css";
+import "./StudioPro.css";
+import "./JobsPage.css";
+import AccountMenu from "../components/AccountMenu";
+import StudioExtras from "../components/StudioExtras";
+
+type Stage = "idle" | "working" | "ready";
+
+const STEPS = [
+  { at: 0, title: "Reading the resume", detail: "Finding the specialisation and evidence" },
+  { at: 24, title: "Scanning live roles", detail: "Public job boards, queried in parallel" },
+  { at: 56, title: "Ranking the matches", detail: "Skills, title, location and recency" },
+  { at: 82, title: "Preparing the shortlist", detail: "The roles worth your attention" },
+];
+
+const SOURCE_LINKS: Record<string, string> = {
+  remotive: "https://remotive.com",
+  arbeitnow: "https://www.arbeitnow.com",
+  himalayas: "https://himalayas.app",
+  remoteok: "https://remoteok.com",
+  jobicy: "https://jobicy.com",
+  weworkremotely: "https://weworkremotely.com",
+  workingnomads: "https://www.workingnomads.com",
+  theirstack: "https://theirstack.com",
+  mantiks: "https://mantiks.io",
+  hirebase: "https://www.hirebase.org",
+  jsearch: "https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch",
+  serpapi: "https://serpapi.com",
+  naukri: "https://www.naukri.com",
+  jooble: "https://jooble.org",
+  careerjet: "https://www.careerjet.co.in",
+  indeed: "https://www.indeed.com",
+};
+
+const DEFAULT_PREFS: JobPreferences = {
+  roles: "",
+  location: "",
+  remoteOnly: false,
+  includeWorldwide: true,
+  seniority: "auto",
+  keywords: "",
+  internshipsOnly: false,
+};
+
+function slug(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+}
+
+function relative(iso: string | null): string {
+  if (!iso) return "";
+  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "1 day ago";
+  if (days < 30) return `${days} days ago`;
+  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function hourLabel(hour: number): string {
+  const value = hour % 24;
+  const suffix = value >= 12 ? "pm" : "am";
+  return `${value % 12 || 12}${suffix}`;
+}
+
+function alertWindowLabel(alert: JobAlert): string {
+  const timezone = alert.timezone === "Asia/Kolkata" ? "IST" : alert.timezone;
+  return `${hourLabel(alert.sendWindowStart ?? 18)}–${hourLabel(
+    alert.sendWindowEnd ?? 21,
+  )} ${timezone}`;
+}
+
+function matchLabel(match: number): string {
+  if (match >= 85) return "Excellent match";
+  if (match >= 70) return "Strong match";
+  if (match >= 55) return "Good match";
+  return "Worth a look";
+}
+
+function StatusPill({ status }: { status: ApplicationStatus }) {
+  return <span className={`app-status app-status-${status}`}>{status}</span>;
+}
+
+function JobCard({
+  job,
+  application,
+  onOpen,
+  onPrepare,
+}: {
+  job: MatchedJob;
+  application?: JobApplication;
+  onOpen: () => void;
+  onPrepare: () => void;
+}) {
+  return (
+    <article className="job-card">
+      <div className="job-card-top">
+        <span className={`job-match ${job.match >= 80 ? "is-high" : job.match >= 65 ? "is-mid" : ""}`}>
+          <strong>{job.match}</strong>
+          <span>match</span>
+        </span>
+        <div className="job-source">
+          <span>{job.sourceLabel}</span>
+          {job.postedAt && <span>{relative(job.postedAt)}</span>}
+        </div>
+      </div>
+
+      <h3>{job.title}</h3>
+      <div className="job-company">
+        <Building2 size={13} />
+        {job.company || "Company not listed"}
+      </div>
+
+      <div className="job-meta">
+        <span>
+          <MapPin size={12} /> {job.location || "Location not specified"}
+        </span>
+        {job.experience && (
+          <span>
+            <Briefcase size={12} /> {job.experience}
+          </span>
+        )}
+        {job.salary && (
+          <span>
+            <Briefcase size={12} /> {job.salary}
+          </span>
+        )}
+        {job.postedAt && (
+          <span>
+            <Clock size={12} /> {relative(job.postedAt)}
+          </span>
+        )}
+      </div>
+
+      {job.reasons.length > 0 && (
+        <ul className="job-reasons">
+          {job.reasons.slice(0, 3).map((reason) => (
+            <li key={reason}>
+              <Check size={12} /> {reason}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {job.matchedSkills.length > 0 && (
+        <div className="job-tags">
+          {job.matchedSkills.slice(0, 5).map((skill) => (
+            <span key={skill}>{skill}</span>
+          ))}
+        </div>
+      )}
+
+      {job.missing.length > 0 && (
+        <p className="job-missing">
+          <span>Not in your resume:</span> {job.missing.join(" · ")}
+        </p>
+      )}
+
+      <div className="job-actions">
+        <a className="btn btn-ghost" href={job.url} target="_blank" rel="noreferrer noopener">
+          View role <ExternalLink size={13} />
+        </a>
+        {application ? (
+          <button className="btn btn-accent" onClick={onOpen}>
+            View kit <ArrowUpRight size={13} />
+          </button>
+        ) : (
+          <button className="btn btn-accent" onClick={onPrepare}>
+            Prepare application <ArrowUpRight size={13} />
+          </button>
+        )}
+      </div>
+      {application && (
+        <div className="job-applied">
+          <StatusPill status={application.status} />
+          <span>Application kit ready</span>
+        </div>
+      )}
+    </article>
+  );
+}
+
+export default function JobsPage() {
+  const [stage, setStage] = useState<Stage>("idle");
+  const [mode, setMode] = useState<"upload" | "paste">("upload");
+  const [file, setFile] = useState<File | null>(null);
+  const [pasted, setPasted] = useState("");
+  const [prefs, setPrefs] = useState<JobPreferences>(DEFAULT_PREFS);
+  const [drag, setDrag] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [stepIndex, setStepIndex] = useState(0);
+  const [error, setError] = useState("");
+  const [warning, setWarning] = useState("");
+  const [result, setResult] = useState<JobSearchResult | null>(null);
+  const [applications, setApplications] = useState<JobApplication[]>([]);
+  const [alerts, setAlerts] = useState<JobAlert[]>([]);
+  const [alertEmail, setAlertEmail] = useState("");
+  const [alertHours, setAlertHours] = useState(24);
+  const [alertMin, setAlertMin] = useState(65);
+  const [alertLimit, setAlertLimit] = useState(25);
+  const [alertBusy, setAlertBusy] = useState("");
+  const [alertNotice, setAlertNotice] = useState("");
+  const [alertError, setAlertError] = useState("");
+  const [query, setQuery] = useState("");
+  const [source, setSource] = useState("all");
+  const [minMatch, setMinMatch] = useState(0);
+  const [sort, setSort] = useState<"match" | "newest">("match");
+  const [activeJob, setActiveJob] = useState<Job | null>(null);
+  const [activeMatch, setActiveMatch] = useState(0);
+  const [activeApp, setActiveApp] = useState<JobApplication | null>(null);
+  const [kitLoading, setKitLoading] = useState(false);
+  const [coverDraft, setCoverDraft] = useState("");
+  const [savedNotice, setSavedNotice] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [appFilter, setAppFilter] = useState<"all" | ApplicationStatus>("all");
+  const [searchParams] = useSearchParams();
+  const internshipIntent = searchParams.get("internships") === "1";
+  const intervalRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    fetchApplications().then(setApplications).catch(() => {});
+    fetchJobAlerts().then(setAlerts).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!internshipIntent) return;
+    setPrefs((current) => ({
+      ...current,
+      internshipsOnly: true,
+      seniority: "junior",
+    }));
+  }, [internshipIntent]);
+
+  useEffect(() => {
+    if (stage !== "working") return;
+    setProgress(3);
+    setStepIndex(0);
+    intervalRef.current = window.setInterval(() => {
+      setProgress((p) => {
+        const next = Math.min(92, p + Math.random() * 5 + 2);
+        setStepIndex(STEPS.reduce((acc, s, i) => (next >= s.at ? i : acc), 0));
+        return next;
+      });
+    }, 750);
+    return () => {
+      if (intervalRef.current) window.clearInterval(intervalRef.current);
+    };
+  }, [stage]);
+
+  function pickFile(f: File | null) {
+    if (!f) return;
+    setWarning("");
+    const ext = f.name.split(".").pop()?.toLowerCase() || "";
+    if (!["pdf", "docx", "doc", "txt", "md", "rtf"].includes(ext)) {
+      setWarning("Use a PDF, DOCX, TXT or MD file.");
+      return;
+    }
+    if (f.size > 8 * 1024 * 1024) {
+      setWarning("That file is over 8 MB. Try a smaller version.");
+      return;
+    }
+    setFile(f);
+  }
+
+  async function run() {
+    setError("");
+    setWarning("");
+    if (mode === "upload" && !file) {
+      setError("Add your resume first.");
+      return;
+    }
+    if (mode === "paste" && pasted.trim().length < 200) {
+      setError("Paste at least a few lines of resume text.");
+      return;
+    }
+    setStage("working");
+    try {
+      const res = await searchJobs({
+        file: mode === "upload" ? file || undefined : undefined,
+        resumeText: mode === "paste" ? pasted : undefined,
+        preferences: prefs,
+      });
+      setResult(res);
+      setAlertEmail(res.profile.email || "");
+      setProgress(100);
+      setStepIndex(STEPS.length - 1);
+      setApplications(await fetchApplications().catch(() => []));
+      await new Promise((r) => setTimeout(r, 350));
+      setStage("ready");
+      setTimeout(() => {
+        resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 250);
+    } catch (err) {
+      setError((err as Error).message);
+      setStage("idle");
+      setProgress(0);
+    }
+  }
+
+  function resetSearch() {
+    setStage("idle");
+    setResult(null);
+    setError("");
+    setWarning("");
+    setQuery("");
+    setSource("all");
+    setMinMatch(0);
+    setFile(null);
+    setPasted("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  async function openKit(job: Job, match: number) {
+    setActiveJob(job);
+    setActiveMatch(match);
+    setActiveApp(null);
+    setCoverDraft("");
+    setKitLoading(true);
+    setError("");
+    setSavedNotice("");
+    const existing = applications.find((app) => app.job.url === job.url);
+    if (existing) {
+      setActiveApp(existing);
+      setCoverDraft(existing.coverLetter);
+      setKitLoading(false);
+      return;
+    }
+    try {
+      if (!result) throw new Error("Run the search again before preparing an application.");
+      const app = await prepareApplication(result.runId, job.id);
+      setActiveApp(app);
+      setCoverDraft(app.coverLetter);
+      setApplications((prev) => [app, ...prev.filter((x) => x.id !== app.id)]);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setKitLoading(false);
+    }
+  }
+
+  function openSaved(app: JobApplication) {
+    setActiveJob(app.job);
+    setActiveMatch(app.match);
+    setActiveApp(app);
+    setCoverDraft(app.coverLetter);
+    setKitLoading(false);
+    setSavedNotice("");
+    setError("");
+  }
+
+  async function saveKit(status?: ApplicationStatus, letter?: string) {
+    if (!activeApp) return;
+    setSavedNotice("");
+    try {
+      const updated = await updateApplication(activeApp.id, {
+        status,
+        coverLetter: letter ?? coverDraft,
+      });
+      setActiveApp(updated);
+      setApplications((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      setSavedNotice("Saved");
+      setTimeout(() => setSavedNotice(""), 1800);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function copyCover() {
+    try {
+      await navigator.clipboard.writeText(coverDraft);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function changeStatus(app: JobApplication, status: ApplicationStatus) {
+    try {
+      const updated = await updateApplication(app.id, { status });
+      setApplications((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      if (activeApp?.id === updated.id) setActiveApp(updated);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function createAlert() {
+    if (!result) return;
+    setAlertError("");
+    setAlertNotice("");
+    setAlertBusy("create");
+    try {
+      const alert = await createJobAlert({
+        runId: result.runId,
+        email: alertEmail || result.profile.email || "",
+        intervalHours: alertHours,
+        minMatch: alertMin,
+        limit: alertLimit,
+      });
+      setAlerts((prev) => [alert, ...prev.filter((item) => item.id !== alert.id)]);
+      setAlertNotice(
+        `Alert created. The first sheet goes to ${alert.email} on the next run — or send it now.`,
+      );
+    } catch (err) {
+      setAlertError((err as Error).message);
+    } finally {
+      setAlertBusy("");
+    }
+  }
+
+  async function runAlertNow(alert: JobAlert) {
+    setAlertError("");
+    setAlertNotice("");
+    setAlertBusy(alert.id);
+    try {
+      const resultRun = await runJobAlert(alert.id);
+      setAlerts((prev) => prev.map((item) => (item.id === alert.id ? resultRun.alert : item)));
+      setAlertNotice(resultRun.message);
+    } catch (err) {
+      setAlertError((err as Error).message);
+    } finally {
+      setAlertBusy("");
+    }
+  }
+
+  async function toggleAlert(alert: JobAlert) {
+    setAlertError("");
+    try {
+      const updated = await updateJobAlert(alert.id, { active: !alert.active });
+      setAlerts((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    } catch (err) {
+      setAlertError((err as Error).message);
+    }
+  }
+
+  async function removeAlert(alert: JobAlert) {
+    setAlertError("");
+    try {
+      await deleteJobAlert(alert.id);
+      setAlerts((prev) => prev.filter((item) => item.id !== alert.id));
+      setAlertNotice("Alert deleted.");
+    } catch (err) {
+      setAlertError((err as Error).message);
+    }
+  }
+
+  async function downloadSheet(alert: JobAlert) {
+    setAlertError("");
+    try {
+      await downloadJobAlertSheet(
+        alert.id,
+        `${alert.candidateName.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-job-matches.xlsx`,
+      );
+    } catch (err) {
+      setAlertError((err as Error).message);
+    }
+  }
+
+  const filtered = useMemo(() => {
+    if (!result) return [];
+    let list = [...result.jobs];
+    if (query.trim()) {
+      const q = query.toLowerCase();
+      list = list.filter((j) =>
+        `${j.title} ${j.company} ${j.tags.join(" ")} ${j.description}`.toLowerCase().includes(q),
+      );
+    }
+    if (source !== "all") list = list.filter((j) => j.source === source);
+    if (minMatch) list = list.filter((j) => j.match >= minMatch);
+    list.sort((a, b) =>
+      sort === "match"
+        ? b.match - a.match
+        : (b.postedAt || "").localeCompare(a.postedAt || ""),
+    );
+    return list;
+  }, [result, query, source, minMatch, sort]);
+
+  const failedSources = useMemo(
+    () => (result?.sources || []).filter((s) => !s.ok),
+    [result],
+  );
+  const sources = useMemo(
+    () => (result?.sources || []).filter((s) => s.count > 0),
+    [result],
+  );
+  const strong = result ? result.jobs.filter((j) => j.match >= 70).length : 0;
+  const allNaukri =
+    Boolean(result?.jobs.length) && result!.jobs.every((job) => job.source === "naukri");
+  const directQuery =
+    prefs.roles.split(",")[0]?.trim() ||
+    result?.profile.roles[0] ||
+    result?.profile.focusLabel ||
+    "software engineer";
+  const directLocation = prefs.location || result?.profile.location || "India";
+  const directCity = directLocation.split(",")[0]?.trim() || "India";
+  const portalLinks = [
+    {
+      label: "Jooble",
+      url: `https://jooble.org/SearchResult?ukey=${encodeURIComponent(directQuery)}&rgn=${encodeURIComponent(directCity)}`,
+    },
+    {
+      label: "Careerjet",
+      url: `https://www.careerjet.co.in/search/jobs?s=${encodeURIComponent(directQuery)}&l=${encodeURIComponent(directCity)}`,
+    },
+    {
+      label: "Glassdoor",
+      url: `https://www.glassdoor.co.in/Job/jobs.htm?sc.keyword=${encodeURIComponent(directQuery)}&locKeyword=${encodeURIComponent(directCity)}`,
+    },
+    {
+      label: "ZipRecruiter",
+      url: `https://www.ziprecruiter.com/jobs-search?search=${encodeURIComponent(directQuery)}&location=${encodeURIComponent(directLocation)}`,
+    },
+    {
+      label: "Dice",
+      url: `https://www.dice.com/jobs?q=${encodeURIComponent(directQuery)}&location=${encodeURIComponent(directLocation)}`,
+    },
+    {
+      label: "Foundit",
+      url: `https://www.foundit.in/srp/results?query=${encodeURIComponent(directQuery)}&locations=${encodeURIComponent(directCity)}`,
+    },
+    {
+      label: "TimesJobs",
+      url: `https://www.timesjobs.com/candidate/job-search.html?searchType=personalizedSearch&from=submit&txtKeywords=${encodeURIComponent(directQuery)}&txtLocation=${encodeURIComponent(directCity)}`,
+    },
+    {
+      label: "Shine",
+      url: `https://www.shine.com/job-search/${slug(directQuery)}-jobs-in-${slug(directCity)}`,
+    },
+    {
+      label: "Hirist",
+      url: `https://www.hirist.tech/search?q=${encodeURIComponent(directQuery)}&l=${encodeURIComponent(directCity)}`,
+    },
+    {
+      label: "Instahyre",
+      url: `https://www.instahyre.com/search-jobs/?skill=${encodeURIComponent(directQuery)}&location=${encodeURIComponent(directCity)}`,
+    },
+    {
+      label: "Cutshort",
+      url: `https://cutshort.io/jobs?search=${encodeURIComponent(directQuery)}&location=${encodeURIComponent(directCity)}`,
+    },
+    {
+      label: "Wellfound",
+      url: `https://wellfound.com/jobs?q=${encodeURIComponent(directQuery)}&l=${encodeURIComponent(directCity)}`,
+    },
+    {
+      label: "Internshala",
+      url: `https://internshala.com/internships/${slug(directQuery)}-internship`,
+    },
+    {
+      label: "Unstop",
+      url: `https://unstop.com/jobs?search=${encodeURIComponent(directQuery)}`,
+    },
+    {
+      label: "Freshersworld",
+      url: `https://www.freshersworld.com/jobs/jobsearch/${slug(directQuery)}-jobs-in-${slug(directCity)}`,
+    },
+    {
+      label: "Naukri Campus",
+      url: `https://www.naukri.com/campus/jobs?keyword=${encodeURIComponent(directQuery)}`,
+    },
+  ];
+  const appFor = (job: Job) => applications.find((a) => a.job.url === job.url);
+  const filteredApps = useMemo(
+    () =>
+      appFilter === "all"
+        ? applications
+        : applications.filter((a) => a.status === appFilter),
+    [applications, appFilter],
+  );
+
+  return (
+    <div className="studio-root studio-v2 studio-v3 jobs-lab" data-theme="ember">
+      <div className="grain" aria-hidden="true" />
+
+      <header className="studio-nav">
+        <div className="shell studio-nav-inner">
+          <Link to="/studio" className="brand">
+            <span className="brand-mark">
+              <span className="brand-mark-core" />
+            </span>
+            <span className="brand-name">
+              Portfolio <span className="brand-thin">Jobs</span>
+            </span>
+          </Link>
+          <div className="studio-nav-actions">
+            <AccountMenu />
+            <StudioExtras />
+            <a className="studio-live-link" href="/portfolio">
+              View live portfolio <ArrowUpRight size={14} />
+            </a>
+            <Link to="/portfolio" className="btn btn-ghost">
+              The portfolio
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      <main>
+        <section className="jobs-workspace-hero">
+          <div className="shell jobs-workspace">
+            <header className="jobs-workspace-head">
+              <div>
+                <span className="eyebrow">Job search</span>
+                <h1>Find your next role.</h1>
+                <p>
+                  Upload a r&eacute;sum&eacute;, set the filters, and get a ranked shortlist from
+                  live job boards. Every application kit is written from your real experience.
+                </p>
+              </div>
+              <div className="jobs-workspace-links">
+                <Link to="/studio/resume" className="jobs-text-link">
+                  Tailor r&eacute;sum&eacute;
+                </Link>
+                <Link to="/studio/portfolio" className="jobs-text-link">
+                  Portfolio builder <ArrowUpRight size={11} />
+                </Link>
+              </div>
+            </header>
+
+              <div className="studio-card jobs-card">
+                <div className="studio-card-top">
+                  <span>Job search</span>
+                  <span>Private</span>
+                </div>
+                <div className="studio-card-head">
+                  <div>
+                    <span className="mono">One resume / live roles</span>
+                    <h2>
+                      {stage === "idle" && "Find matches"}
+                      {stage === "working" && "Scanning"}
+                      {stage === "ready" && "Shortlist ready"}
+                    </h2>
+                  </div>
+                  <span className={`studio-status ${stage}`}>
+                    {stage === "idle" ? "Start" : stage === "working" ? "Working" : "Ready"}
+                  </span>
+                </div>
+
+                {stage === "idle" && (
+                  <>
+                    <div className="studio-tabs">
+                      <button
+                        className={mode === "upload" ? "is-active" : ""}
+                        onClick={() => setMode("upload")}
+                        type="button"
+                      >
+                        <UploadCloud size={14} /> Upload resume
+                      </button>
+                      <button
+                        className={mode === "paste" ? "is-active" : ""}
+                        onClick={() => setMode("paste")}
+                        type="button"
+                      >
+                        <FileText size={14} /> Paste text
+                      </button>
+                    </div>
+
+                    {mode === "upload" ? (
+                      <label
+                        className={`dropzone ${drag ? "is-drag" : ""} ${file ? "has-file" : ""}`}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDrag(true);
+                        }}
+                        onDragLeave={() => setDrag(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setDrag(false);
+                          pickFile(e.dataTransfer.files?.[0] || null);
+                        }}
+                      >
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept=".pdf,.docx,.doc,.txt,.md,.rtf"
+                          onChange={(e) => pickFile(e.target.files?.[0] || null)}
+                        />
+                        {file ? (
+                          <>
+                            <span className="drop-icon">
+                              <FileText size={21} />
+                            </span>
+                            <strong>{file.name}</strong>
+                            <span>{(file.size / 1024).toFixed(0)} KB · ready</span>
+                            <em>click to replace</em>
+                          </>
+                        ) : (
+                          <>
+                            <span className="drop-icon">
+                              <UploadCloud size={21} />
+                            </span>
+                            <strong>Drop the resume.</strong>
+                            <span>PDF, DOCX, TXT · 8 MB max</span>
+                            <em>or choose from your desk</em>
+                          </>
+                        )}
+                      </label>
+                    ) : (
+                      <textarea
+                        className="resume-paste"
+                        value={pasted}
+                        onChange={(e) => setPasted(e.target.value)}
+                        placeholder="Paste your resume text here…"
+                        rows={6}
+                      />
+                    )}
+
+                    <div className="job-prefs">
+                      <label className="field">
+                        <span>Roles to target (optional)</span>
+                        <input
+                          value={prefs.roles}
+                          onChange={(e) => setPrefs({ ...prefs, roles: e.target.value })}
+                          placeholder="Cloud engineer, platform engineer"
+                        />
+                      </label>
+                      <div className="field-row">
+                        <label className="field">
+                          <span>Location</span>
+                          <input
+                            value={prefs.location}
+                            onChange={(e) => setPrefs({ ...prefs, location: e.target.value })}
+                            placeholder="Bengaluru, India"
+                          />
+                        </label>
+                        <label className="field">
+                          <span>Seniority</span>
+                          <select
+                            value={prefs.seniority}
+                            onChange={(e) =>
+                              setPrefs({
+                                ...prefs,
+                                seniority: e.target.value as JobPreferences["seniority"],
+                              })
+                            }
+                          >
+                            <option value="auto">Auto from resume</option>
+                            <option value="junior">Junior</option>
+                            <option value="mid">Mid-level</option>
+                            <option value="senior">Senior</option>
+                            <option value="lead">Lead / staff</option>
+                          </select>
+                        </label>
+                      </div>
+                      <label className="field">
+                        <span>Extra keywords</span>
+                        <input
+                          value={prefs.keywords}
+                          onChange={(e) => setPrefs({ ...prefs, keywords: e.target.value })}
+                          placeholder="Kubernetes, FinOps"
+                        />
+                      </label>
+                      <div className="job-toggles">
+                        <label className="remote-toggle">
+                          <input
+                            type="checkbox"
+                            checked={prefs.remoteOnly}
+                            onChange={(e) => setPrefs({ ...prefs, remoteOnly: e.target.checked })}
+                          />
+                          <span className="remote-switch" aria-hidden="true" />
+                          <span>
+                            Remote only
+                            <small>Hide on-site roles</small>
+                          </span>
+                        </label>
+                        <label className="remote-toggle">
+                          <input
+                            type="checkbox"
+                            checked={prefs.includeWorldwide}
+                            onChange={(e) =>
+                              setPrefs({ ...prefs, includeWorldwide: e.target.checked })
+                            }
+                          />
+                          <span className="remote-switch" aria-hidden="true" />
+                          <span>
+                            Worldwide remote
+                            <small>Turn off for India-only</small>
+                          </span>
+                        </label>
+                        <label className="remote-toggle">
+                          <input
+                            type="checkbox"
+                            checked={prefs.internshipsOnly === true}
+                            onChange={(e) =>
+                              setPrefs({
+                                ...prefs,
+                                internshipsOnly: e.target.checked,
+                                seniority: e.target.checked ? "junior" : prefs.seniority,
+                              })
+                            }
+                          />
+                          <span className="remote-switch" aria-hidden="true" />
+                          <span>
+                            Internships only
+                            <small>Intern, trainee, graduate</small>
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {warning && <p className="studio-warning">{warning}</p>}
+                    {error && (
+                      <p className="studio-error">
+                        <AlertCircle size={14} /> {error}
+                      </p>
+                    )}
+
+                    <button className="btn btn-accent btn-lg studio-analyze" onClick={run}>
+                      <Search size={16} />
+                      Find my matches
+                      <ArrowUpRight size={16} />
+                    </button>
+                    <p className="studio-fine">
+                      Live sources: Remotive, Arbeitnow, Himalayas, Remote OK, Jobicy, We Work
+                      Remotely, Working Nomads and Naukri. Add TheirStack, Hirebase, Mantiks,
+                      JSearch, SerpAPI, Jooble, Careerjet or HasData (Indeed) keys for more
+                      portals.
+                    </p>
+                  </>
+                )}
+
+                {stage === "working" && (
+                  <div className="studio-progress">
+                    <div className="progress-head">
+                      <span className="mono">{Math.min(99, Math.round(progress))}%</span>
+                      <span className="mono">Job search</span>
+                    </div>
+                    <div className="progress-track">
+                      <span style={{ width: `${progress}%` }} />
+                    </div>
+                    <div className="progress-current">
+                      <Loader2 size={17} className="spin" />
+                      <div>
+                        <strong>{STEPS[stepIndex].title}</strong>
+                        <span>{STEPS[stepIndex].detail}</span>
+                      </div>
+                    </div>
+                    <ol className="progress-steps">
+                      {STEPS.map((s, i) => (
+                        <li
+                          key={s.title}
+                          className={i < stepIndex ? "is-done" : i === stepIndex ? "is-current" : ""}
+                        >
+                          <span className="step-dot">
+                            {i < stepIndex ? <Check size={10} /> : <span />}
+                          </span>
+                          {s.title}
+                        </li>
+                      ))}
+                    </ol>
+                    <p className="studio-fine">
+                      Usually 5–15 seconds. Some job sources can be slower than others.
+                    </p>
+                  </div>
+                )}
+
+                {stage === "ready" && result && (
+                  <div className="search-summary">
+                    <span className="search-summary-icon">
+                      <Sparkles size={18} />
+                    </span>
+                    <div>
+                      <h3>
+                        {result.jobs.length} {result.jobs.length === 1 ? "role" : "roles"} worth
+                        reviewing
+                      </h3>
+                      <p>
+                        {result.profile.focusLabel} · {strong} strong matches · {result.scanned}{" "}
+                        roles scanned in {(result.durationMs / 1000).toFixed(1)}s
+                      </p>
+                    </div>
+                    <div className="search-summary-actions">
+                      <a href="#job-results" className="btn btn-accent">
+                        See matches <ArrowRight size={14} />
+                      </a>
+                      <button className="btn btn-ghost" onClick={resetSearch}>
+                        <RefreshCw size={14} /> New search
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+          </div>
+        </section>
+
+        {result && stage === "ready" && (
+          <section className="job-results" id="job-results" ref={resultsRef}>
+            <div className="shell">
+              <div className="job-results-head">
+                <div>
+                  <span className="eyebrow">
+                    <Search size={12} /> Live roles / ranked
+                  </span>
+                  <h2>Shortlist</h2>
+                  <p>
+                    Matches for {result.profile.name} · {result.profile.headline}
+                  </p>
+                  <p className="job-location-note">
+                    Location: {result.preferences.location || result.profile.location} ·{" "}
+                    {result.preferences.includeWorldwide
+                      ? "worldwide remote included"
+                      : "strict location only"}{" "}
+                    ·{" "}
+                    {result.preferences.seniority === "auto"
+                      ? `${result.profile.seniority} (from resume)`
+                      : result.preferences.seniority}
+                  </p>
+                </div>
+                <div className="job-source-list">
+                  {sources.map((s) => (
+                    <span key={s.source}>{`${s.label} ${s.count}`}</span>
+                  ))}
+                </div>
+              </div>
+
+              {failedSources.length > 0 && (
+                <details className="source-issues">
+                  <summary>
+                    <TriangleAlert size={14} />
+                    {failedSources.length} job source{failedSources.length > 1 ? "s" : ""} couldn’t
+                    be reached
+                  </summary>
+                  <ul>
+                    {failedSources.map((s) => (
+                      <li key={s.source}>
+                        <strong>{s.label}</strong>
+                        <span>{s.error || "No response"}</span>
+                        {s.source === "jsearch" && (
+                          <a
+                            href="https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch/pricing"
+                            target="_blank"
+                            rel="noreferrer noopener"
+                          >
+                            Open JSearch pricing <ExternalLink size={10} />
+                          </a>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
+              {result.jobs.length <= 1 && !result.preferences.includeWorldwide && (
+                <div className="job-scarce">
+                  <Info size={17} />
+                  <div>
+                    <strong>Strict location is on.</strong>
+                    <p>
+                      The free job feeds have limited{" "}
+                      {result.preferences.location || result.profile.location} inventory. Turn on{" "}
+                      <b>Worldwide remote</b>, add a TheirStack/Hirebase/Mantiks/JSearch key, or
+                      use the direct searches below.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {result.preferences.seniority === "junior" && (
+                <div className="junior-links">
+                  <span>Entry-level search</span>
+                  <a
+                    href={`https://www.naukri.com/${slug(directQuery)}-fresher-jobs-in-${slug(directCity)}`}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    Naukri fresher <ExternalLink size={11} />
+                  </a>
+                  <a
+                    href={`https://internshala.com/internships/${slug(directQuery)}-internship`}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    Internshala <ExternalLink size={11} />
+                  </a>
+                  <a
+                    href={`https://unstop.com/jobs?search=${encodeURIComponent(directQuery)}`}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    Unstop <ExternalLink size={11} />
+                  </a>
+                  <a
+                    href={`https://www.freshersworld.com/jobs/jobsearch/${slug(directQuery)}-jobs-in-${slug(directCity)}`}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    Freshersworld <ExternalLink size={11} />
+                  </a>
+                  <a
+                    href={`https://www.naukri.com/campus/jobs?keyword=${encodeURIComponent(directQuery)}`}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    Naukri Campus <ExternalLink size={11} />
+                  </a>
+                </div>
+              )}
+
+              {result.preferences.seniority === "junior" && result.profile.years >= 3 && (
+                <div className="job-scarce">
+                  <Info size={17} />
+                  <div>
+                    <strong>Your resume shows about {result.profile.years} years.</strong>
+                    <p>
+                      Junior hides roles tagged mid-level, senior, lead or architect, rejects
+                      postings that ask for more years than your resume shows, and caps the
+                      upper range at{" "}
+                      {Math.min(8, Math.max(3, Math.ceil(result.profile.years) + 3))} years.
+                      Switch to <b>Auto</b> or <b>Mid-level</b> for a wider shortlist.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {allNaukri && (
+                <div className="job-scarce">
+                  <Info size={17} />
+                  <div>
+                    <strong>All current matches are from Naukri.</strong>
+                    <p>
+                      The free global feeds are remote-first and mostly filtered out by strict
+                      India. Add <b>TheirStack</b>, <b>Hirebase</b>, <b>Mantiks</b>,{" "}
+                      <b>JSearch</b>, <b>Jooble</b> or <b>Careerjet</b> keys, or use the direct
+                      portal searches below for more India inventory.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div className="job-filters">
+                <label className="job-search-input">
+                  <Search size={14} />
+                  <input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Filter by title, company, skill…"
+                  />
+                </label>
+                <label className="job-filter-select">
+                  <Filter size={13} />
+                  <select value={source} onChange={(e) => setSource(e.target.value)}>
+                    <option value="all">All sources</option>
+                    {sources.map((s) => (
+                      <option value={s.source} key={s.source}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="job-filter-select">
+                  <Sparkles size={13} />
+                  <select
+                    value={minMatch}
+                    onChange={(e) => setMinMatch(Number(e.target.value))}
+                  >
+                    <option value={0}>Any match</option>
+                    <option value={60}>60%+</option>
+                    <option value={70}>70%+</option>
+                    <option value={80}>80%+</option>
+                  </select>
+                </label>
+                <label className="job-filter-select">
+                  <Clock size={13} />
+                  <select
+                    value={sort}
+                    onChange={(e) => setSort(e.target.value as "match" | "newest")}
+                  >
+                    <option value="match">Best match</option>
+                    <option value="newest">Newest</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="direct-search">
+                <span>Search directly</span>
+                <a
+                  href={`https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(
+                    directQuery,
+                  )}&location=${encodeURIComponent(directLocation)}`}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                >
+                  LinkedIn <ExternalLink size={11} />
+                </a>
+                <a
+                  href={`https://${
+                    /india|pune|mumbai|bengaluru|bangalore|hyderabad|chennai|delhi|noida|gurgaon/i.test(
+                      directLocation,
+                    )
+                      ? "in."
+                      : ""
+                  }indeed.com/jobs?q=${encodeURIComponent(directQuery)}&l=${encodeURIComponent(
+                    directLocation,
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                >
+                  Indeed <ExternalLink size={11} />
+                </a>
+                <a
+                  href={`https://www.naukri.com/${slug(directQuery)}-jobs-in-${slug(directCity)}`}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                >
+                  Naukri <ExternalLink size={11} />
+                </a>
+                <em>
+                  Direct links. Naukri is fetched through the self-hosted MCP scraper.
+                  LinkedIn, Indeed, Glassdoor, ZipRecruiter, Dice, Foundit, TimesJobs, Shine,
+                  Hirist, Instahyre, Cutshort and Wellfound open their own searches. Add
+                  TheirStack, Hirebase, Mantiks, JSearch, SerpAPI, Jooble, Careerjet or HasData
+                  (Indeed) keys for automatic fetching.
+                </em>
+              </div>
+
+              <details className="more-portals">
+                <summary>
+                  More portals <span>{portalLinks.length} direct searches</span>
+                </summary>
+                <div className="portal-grid">
+                  {portalLinks.map((portal) => (
+                    <a
+                      key={portal.label}
+                      href={portal.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                    >
+                      {portal.label} <ExternalLink size={11} />
+                    </a>
+                  ))}
+                </div>
+              </details>
+
+              {result.profile.name.trim().toLowerCase() === "your name" && (
+                <div className="job-scarce">
+                  <Info size={17} />
+                  <div>
+                    <strong>We couldn’t read a name from this resume.</strong>
+                    <p>
+                      The PDF may be scanned or template-based. Upload a text-based PDF, or paste
+                      the resume text, so the matching has your real experience to work with.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {filtered.length === 0 ? (
+                <div className="job-empty">
+                  <Search size={22} />
+                  <h3>
+                    {result.preferences.seniority !== "auto"
+                      ? `No ${result.preferences.seniority}-level roles passed these filters.`
+                      : "No roles passed these filters."}
+                  </h3>
+                  <p>
+                    Try <b>Auto</b> (from your resume) or <b>Mid-level</b>, widen the location, or
+                    turn on Worldwide remote.
+                  </p>
+                </div>
+              ) : (
+                <div className="job-grid">
+                  {filtered.map((job) => (
+                    <JobCard
+                      key={job.id}
+                      job={job}
+                      application={appFor(job)}
+                      onOpen={() => {
+                        const app = appFor(job);
+                        if (app) openSaved(app);
+                      }}
+                      onPrepare={() => openKit(job, job.match)}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="job-attribution">
+                Live roles from{" "}
+                {sources.map((s, i) => (
+                  <span key={s.source}>
+                    <a href={SOURCE_LINKS[s.source] || "#"} target="_blank" rel="noreferrer noopener">
+                      {s.label}
+                    </a>
+                    {i < sources.length - 1 ? ", " : ""}
+                  </span>
+                ))}
+                . Applications are completed on the employer's site.
+              </div>
+
+            </div>
+          </section>
+        )}
+        {(alerts.length > 0 || (result && stage === "ready")) && (
+          <section className="job-alerts-standalone" id="job-alerts">
+            <div className="shell">
+              <div className="job-alerts-head">
+                <h2>Job alerts</h2>
+                <p>
+                  Re-runs this search on a schedule. New roles arrive as an Excel sheet with
+                  apply links, best match first.
+                </p>
+              </div>
+
+              {result && stage === "ready" && (
+                <div className="job-alert-form">
+                  <label className="field">
+                    <span>Send to</span>
+                    <input
+                      type="email"
+                      value={alertEmail}
+                      onChange={(event) => setAlertEmail(event.target.value)}
+                      placeholder={result.profile.email || "you@example.com"}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Every</span>
+                    <select
+                      value={alertHours}
+                      onChange={(event) => setAlertHours(Number(event.target.value))}
+                    >
+                      {[1, 3, 6, 12, 24].map((hours) => (
+                        <option value={hours} key={hours}>
+                          {hours} hour{hours === 1 ? "" : "s"}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Min match</span>
+                    <select
+                      value={alertMin}
+                      onChange={(event) => setAlertMin(Number(event.target.value))}
+                    >
+                      {[55, 65, 75, 85].map((value) => (
+                        <option value={value} key={value}>
+                          {value}%+
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Rows</span>
+                    <select
+                      value={alertLimit}
+                      onChange={(event) => setAlertLimit(Number(event.target.value))}
+                    >
+                      {[10, 25, 50].map((value) => (
+                        <option value={value} key={value}>
+                          Up to {value}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    className="btn btn-accent"
+                    type="button"
+                    onClick={createAlert}
+                    disabled={alertBusy === "create"}
+                  >
+                    {alertBusy === "create" ? (
+                      <Loader2 className="spin" size={15} />
+                    ) : (
+                      <Mail size={15} />
+                    )}
+                    Create alert
+                  </button>
+                  <p className="job-alert-window">
+                    <Clock size={12} /> Digests are held for the evening window (default
+                    6pm–9pm IST). The interval controls how often the search is checked, not
+                    the delivery hour.
+                  </p>
+                </div>
+              )}
+
+              {(alertNotice || alertError) && (
+                <p className={alertError ? "job-alert-note is-error" : "job-alert-note"}>
+                  {alertError ? <AlertCircle size={14} /> : <Check size={14} />}
+                  {alertError || alertNotice}
+                </p>
+              )}
+
+              {alerts.length > 0 && (
+                <div className="job-alert-list">
+                  {alerts.map((alert) => (
+                    <article className="job-alert-row" key={alert.id}>
+                      <div className="job-alert-main">
+                        <div className="job-alert-title">
+                          <Mail size={14} />
+                          <strong>{alert.email}</strong>
+                          <span className={`alert-state ${alert.active ? "is-on" : "is-off"}`}>
+                            {alert.active ? "active" : "paused"}
+                          </span>
+                        </div>
+                        <p>
+                          Every {alert.intervalHours}h · delivers {alertWindowLabel(alert)} ·{" "}
+                          {alert.minMatch}%+ match · up to {alert.limit} rows ·{" "}
+                          {alert.candidateName}
+                        </p>
+                        <p className="job-alert-meta">
+                          {alert.lastStatus === "sent" && alert.lastRunAt
+                            ? `Last sent ${relative(alert.lastRunAt)} · ${alert.sentCount} roles emailed`
+                            : alert.lastStatus === "saved" && alert.lastRunAt
+                              ? "Sheet saved; email transport is not configured."
+                              : alert.lastStatus === "failed" && alert.lastRunAt
+                                ? `Last send failed${alert.lastError ? `: ${alert.lastError}` : ""}`
+                                : alert.lastStatus === "empty" && alert.lastRunAt
+                                  ? "Last run found no new roles."
+                                  : "No sheet sent yet."}
+                          {" · "}
+                          {alert.active
+                            ? `Next ${new Date(alert.nextRunAt).toLocaleString(undefined, {
+                                month: "short",
+                                day: "numeric",
+                                hour: "numeric",
+                                minute: "2-digit",
+                              })}`
+                            : "Paused"}
+                        </p>
+                      </div>
+                      <div className="job-alert-actions">
+                        <button
+                          type="button"
+                          onClick={() => runAlertNow(alert)}
+                          disabled={alertBusy === alert.id}
+                        >
+                          {alertBusy === alert.id ? (
+                            <Loader2 className="spin" size={13} />
+                          ) : (
+                            <RefreshCw size={13} />
+                          )}
+                          Run now
+                        </button>
+                        {alert.hasSheet && (
+                          <button type="button" onClick={() => downloadSheet(alert)}>
+                            <FileSpreadsheet size={13} /> Sheet
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => toggleAlert(alert)}
+                          aria-label={alert.active ? "Pause alert" : "Resume alert"}
+                        >
+                          {alert.active ? <Pause size={13} /> : <Play size={13} />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeAlert(alert)}
+                          aria-label="Delete alert"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {applications.length > 0 && (
+          <section className="applications-standalone" id="applications">
+            <div className="shell">
+                <div className="applications-head">
+                  <div>
+                    <span className="eyebrow">
+                      <Briefcase size={12} /> Applications
+                    </span>
+                    <h2>Applications</h2>
+                  </div>
+                  <div className="applications-filter">
+                    <select
+                      value={appFilter}
+                      onChange={(e) => setAppFilter(e.target.value as typeof appFilter)}
+                    >
+                      <option value="all">All ({applications.length})</option>
+                      {APPLICATION_STATUSES.map((status) => (
+                        <option value={status} key={status}>
+                          {status} ({applications.filter((a) => a.status === status).length})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {filteredApps.length === 0 ? (
+                  <p className="applications-empty">
+                    No applications prepared yet. Choose a role above and prepare the kit.
+                  </p>
+                ) : (
+                  <div className="applications-list">
+                    {filteredApps.map((app) => (
+                      <article className="application-row" key={app.id}>
+                        <div className="application-main">
+                          <div>
+                            <h3>{app.job.title}</h3>
+                            <p>
+                              {app.job.company} · {app.job.location || "Location not specified"}
+                            </p>
+                          </div>
+                          <span className="application-match">{app.match}%</span>
+                        </div>
+                        <div className="application-side">
+                          <StatusPill status={app.status} />
+                          <select
+                            value={app.status}
+                            onChange={(e) =>
+                              changeStatus(app, e.target.value as ApplicationStatus)
+                            }
+                            aria-label="Application status"
+                          >
+                            {APPLICATION_STATUSES.map((s) => (
+                              <option value={s} key={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                          <button className="btn btn-ghost" onClick={() => openSaved(app)}>
+                            View kit
+                          </button>
+                          <a
+                            className="application-open"
+                            href={app.job.url}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                          >
+                            Apply <ExternalLink size={12} />
+                          </a>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+            </div>
+          </section>
+        )}
+      </main>
+
+      <footer className="studio-footer">
+        <div className="shell">
+          <span>Job search · applications are submitted on the employer's site</span>
+          <Link to="/portfolio">
+            Public portfolio <ArrowUpRight size={13} />
+          </Link>
+        </div>
+      </footer>
+
+      {activeJob && (
+        <div className="kit-overlay" onClick={() => setActiveJob(null)}>
+          <div className="kit-panel" onClick={(e) => e.stopPropagation()}>
+            <header className="kit-head">
+              <div>
+                <span className="eyebrow">
+                  <Sparkles size={12} /> Application kit
+                </span>
+                <h2>{activeJob.title}</h2>
+                <p>
+                  {activeJob.company} · {activeJob.location} · {activeMatch}% match
+                </p>
+              </div>
+              <button
+                className="icon-btn"
+                onClick={() => setActiveJob(null)}
+                aria-label="Close application kit"
+              >
+                <X size={16} />
+              </button>
+            </header>
+
+            <div className="kit-body">
+              {kitLoading ? (
+                <div className="kit-loading">
+                  <Loader2 className="spin" size={20} />
+                  <p>Writing a cover letter from your resume…</p>
+                </div>
+              ) : activeApp ? (
+                <>
+                  <div className="kit-highlights">
+                    {activeApp.highlights.map((highlight) => (
+                      <span key={highlight}>
+                        <Check size={12} /> {highlight}
+                      </span>
+                    ))}
+                  </div>
+
+                  <label className="kit-letter">
+                    <span>Cover letter</span>
+                    <textarea
+                      value={coverDraft}
+                      onChange={(e) => setCoverDraft(e.target.value)}
+                      rows={12}
+                    />
+                  </label>
+
+                  <div className="kit-actions">
+                    <button className="btn btn-ghost" onClick={copyCover}>
+                      {copied ? <Check size={14} /> : <Copy size={14} />}
+                      {copied ? "Copied" : "Copy letter"}
+                    </button>
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => saveKit(undefined, coverDraft)}
+                    >
+                      Save letter
+                    </button>
+                    <a
+                      className="btn btn-accent"
+                      href={activeJob.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                    >
+                      Open application <ExternalLink size={14} />
+                    </a>
+                  </div>
+
+                  <div className="kit-status">
+                    <div>
+                      <span>Status</span>
+                      <select
+                        value={activeApp.status}
+                        onChange={(e) =>
+                          saveKit(e.target.value as ApplicationStatus, coverDraft)
+                        }
+                      >
+                        {APPLICATION_STATUSES.map((s) => (
+                          <option value={s} key={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <p>
+                      You submit on the employer's site. Mark it applied once it is sent.
+                      {savedNotice && <strong> {savedNotice}.</strong>}
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <p className="studio-error">
+                  <AlertCircle size={14} /> {error || "Could not prepare this application."}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
