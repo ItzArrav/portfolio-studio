@@ -2532,6 +2532,11 @@ function seniorityEligible(job: Job, profile: JobProfile, prefs: JobPreferences)
   if (wanted === "junior") {
     if (level === "mid" || level === "senior" || level === "lead") return false;
     if (highTitle) return false;
+    // A title like "Engineer III" is not a 0–2 year role even if the listing
+    // contains generic "entry level" boilerplate.
+    if (/\b(?:ii|iii|iv)\b|\b(?:engineer|developer|analyst)\s*(?:2|3|4)\b/i.test(title)) {
+      return false;
+    }
     // Junior searches are hard-capped at 0–2 years of required experience.
     if (exp.min !== null && exp.min > 2) return false;
     if (exp.max !== null && exp.max > 2) return false;
