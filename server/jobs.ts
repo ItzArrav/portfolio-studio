@@ -1756,14 +1756,17 @@ function cleanSuggestedRole(value: string): string {
   return value
     .replace(/^[•●▪‣\-–—\s]+/, "")
     .replace(/\([^)]*\)/g, " ")
+    .replace(/\bco-?ordinate\b/gi, "Coordinator")
+    .replace(/\b\d{1,2}\s*[/.-]\s*\d{1,2}(?:\s*[/.-]\s*\d{2,4})?\b/g, " ")
+    .replace(/\b\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]?/g, " ")
     .replace(
-      /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s*\d{4}.*$/i,
+      /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s*\d{2,4}.*$/i,
       "",
     )
     .replace(/\b(?:19|20)\d{2}\b.*$/, "")
     .replace(ROLE_LOCATION_SUFFIX, "")
     .replace(/\s+/g, " ")
-    .replace(/[.,;:]+$/, "")
+    .replace(/^[\/.,;:\-–—\s]+|[\/.,;:\-–—\s]+$/g, "")
     .trim();
 }
 
@@ -1773,6 +1776,8 @@ function roleCandidate(value: string): string | null {
   if (role.split(/\s+/).length > 5) return null;
   if (role.includes(",") || role.includes("|")) return null;
   if (/@|https?:\/\/|www\.|\d{5,}/i.test(role)) return null;
+  if (/\b\d{1,2}\s*[\/.-]\s*\d{1,2}\b/.test(role)) return null;
+  if (/\b(?:19|20)\d{2}\b/.test(role)) return null;
   if (/^[a-z]/.test(role) && !/^(?:iOS|eCommerce|mHealth|eLearning)\b/.test(role)) {
     return null;
   }
@@ -1810,29 +1815,31 @@ function splitRoleLine(line: string): string[] {
 
 function roleSuggestions(profile: JobProfile, resumeText: string): string[] {
   const seen = new Set<string>();
+  const lineRoles = new Set<string>();
   const candidates: string[] = [];
-  const add = (value: string) => {
+  const add = (value: string, fromLine = false) => {
     const role = roleCandidate(value);
     if (!role) return;
     const key = role.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
+    if (fromLine) lineRoles.add(key);
     candidates.push(role);
   };
 
   // Read role-like lines first, especially headline and experience lines.
   for (const line of resumeText.split("\n")) {
-    const rolePart = splitRoleLine(line)
-      .filter((part) => roleCandidate(part))
-      .sort((a, b) => b.split(/\s+/).length - a.split(/\s+/).length)[0];
-    if (rolePart) add(rolePart);
+    const rolePart = splitRoleLine(line).find((part) => roleCandidate(part));
+    if (rolePart) add(rolePart, true);
   }
   for (const raw of [profile.headline, ...profile.roles]) add(String(raw || ""));
 
-  // Prefer titles that appear in the resume itself, then expand each into
-  // related role types (for example, "DevOps Manager" -> "DevOps").
+  // Prefer titles extracted from resume lines, then expand each into related
+  // role types (for example, "DevOps Manager" -> "DevOps").
   const text = resumeText.toLowerCase();
-  const grounded = candidates.filter((role) => text.includes(role.toLowerCase()));
+  const grounded = candidates.filter(
+    (role) => lineRoles.has(role.toLowerCase()) || text.includes(role.toLowerCase()),
+  );
   const fallback = candidates.filter((role) => !grounded.includes(role));
   const ordered = grounded.length >= 2 ? grounded : [...grounded, ...fallback];
 
