@@ -2428,15 +2428,37 @@ const REGION_PATTERNS: Record<string, RegExp> = {
 
 function parseExperienceText(text: string): { min: number | null; max: number | null } {
   const value = String(text || "").toLowerCase();
-  if (/fresher|entry[ -]?level|recent grad|new grad|graduate/.test(value)) {
+  const candidates: Array<{ min: number; max: number | null }> = [];
+
+  for (const match of value.matchAll(
+    /(\d+)\s*(?:-|–|to)\s*(\d+)\s*(?:\+)?\s*(?:yrs?|years?)/gi,
+  )) {
+    candidates.push({ min: Number(match[1]), max: Number(match[2]) });
+  }
+  for (const match of value.matchAll(/(\d+)\s*\+\s*(?:yrs?|years?)/gi)) {
+    candidates.push({ min: Number(match[1]), max: null });
+  }
+  for (const match of value.matchAll(/(\d+)\s*(?:yrs?|years?)/gi)) {
+    candidates.push({ min: Number(match[1]), max: null });
+  }
+
+  // A job description can mention "graduate degree" and "5+ years" together.
+  // Always take the most demanding numeric requirement, not the first keyword.
+  if (candidates.length) {
+    candidates.sort((a, b) => {
+      if (b.min !== a.min) return b.min - a.min;
+      return (b.max ?? Number.MAX_SAFE_INTEGER) - (a.max ?? Number.MAX_SAFE_INTEGER);
+    });
+    return candidates[0];
+  }
+
+  if (
+    /fresher|entry[ -]?level|recent grad|new grad|graduate\s+(?:engineer|trainee|program|scheme|role)/.test(
+      value,
+    )
+  ) {
     return { min: 0, max: 1 };
   }
-  const range = value.match(/(\d+)\s*(?:-|–|to)\s*(\d+)\s*(?:\+)?\s*(?:yrs?|years?)/i);
-  if (range) return { min: Number(range[1]), max: Number(range[2]) };
-  const plus = value.match(/(\d+)\s*\+\s*(?:yrs?|years?)/i);
-  if (plus) return { min: Number(plus[1]), max: null };
-  const single = value.match(/(\d+)\s*(?:yrs?|years?)/i);
-  if (single) return { min: Number(single[1]), max: null };
   return { min: null, max: null };
 }
 
@@ -2749,141 +2771,6 @@ export function scoreJob(
   };
 }
 
-const jobRankCache = new Map<
-  string,
-  { expires: number; value: Map<string, { score: number; reasons: string[] }> }
->();
-const JOB_RANK_TTL = 30 * 60 * 1000;
-
-async function llmRankJobs(
-  resumeText: string,
-  profile: JobProfile,
-  prefs: JobPreferences,
-  jobs: MatchedJob[],
-): Promise<Map<string, { score: number; reasons: string[] }> | null> {
-  if (!hasLlm() || !jobs.length) return null;
-  const key = crypto
-    .createHash("sha1")
-    .update(
-      `${resumeText.slice(0, 20_000)}|${prefs.seniority}|${jobs.map((job) => job.id).join(",")}`,
-    )
-    .digest("hex");
-  const cached = jobRankCache.get(key);
-  if (cached && cached.expires > Date.now()) return cached.value;
-
-  const apiKey = process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY || "";
-  if (!apiKey) return null;
-  const model =
-    process.env.JOB_RERANK_MODEL ||
-    process.env.LLM_MODEL ||
-    "openai/gpt-4o-mini";
-  const base = (
-    process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1"
-  ).replace(/\/$/, "");
-  const wanted = prefs.seniority === "auto" ? profile.seniority : prefs.seniority;
-  const candidates = jobs.map((job) => ({
-    id: job.id,
-    title: job.title,
-    company: job.company,
-    location: job.location,
-    remote: job.remote,
-    source: job.source,
-    postedAt: job.postedAt,
-    heuristicScore: job.match,
-    matchedSkills: job.matchedSkills,
-    description: job.description.slice(0, 900),
-  }));
-  const prompt = [
-    "You are a strict recruiter ranking jobs for one candidate.",
-    "Score each job from 0 to 100 for fit against the resume evidence.",
-    "Calibration: 80–100 strong fit; 65–79 good fit; 45–64 plausible stretch; below 45 poor fit.",
-    "Rules:",
-    "- Judge only from the resume and the job fields provided.",
-    "- Do not reward skills or experience the resume does not show.",
-    "- Do not penalize missing nice-to-have tools when the core role and skills match.",
-    "- Be fair to early-career candidates with relevant projects.",
-    "- Prefer titles and responsibilities that match the candidate's actual work.",
-    "- Respect location and remote preference.",
-    `- Target seniority is ${wanted}.`,
-    wanted === "junior"
-      ? "- Junior search: jobs requiring more than 2 years must score 20 or lower."
-      : "",
-    "- reasons must be 1–3 short, specific phrases.",
-    '- Return strict JSON only: {"rankings":[{"id":"job id","score":0,"reasons":["..."]}]}',
-    "",
-    `Candidate: ${profile.headline}; ${profile.years} years; focus=${profile.focusLabel}; location=${prefs.location || profile.location}.`,
-    `Resume evidence:\n${resumeText.slice(0, 12_000)}`,
-    "",
-    `Jobs:\n${JSON.stringify(candidates)}`,
-  ]
-    .filter(Boolean)
-    .join("\n");
-
-  const res = await fetch(`${base}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-      "HTTP-Referer": PUBLIC_URL,
-      "X-Title": "Portfolio Studio Job Ranking",
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.1,
-      max_tokens: 1200,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a strict job-fit ranker. Return valid JSON only. Never invent resume evidence.",
-        },
-        { role: "user", content: prompt },
-      ],
-    }),
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!res.ok) {
-    const detail = (await res.text().catch(() => "")).slice(0, 180);
-    throw new Error(`OpenRouter ${res.status}${detail ? `: ${detail}` : ""}`);
-  }
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: unknown } }>;
-  };
-  const raw = data.choices?.[0]?.message?.content;
-  const text = Array.isArray(raw)
-    ? raw
-        .map((part) =>
-          typeof part === "string"
-            ? part
-            : String((part as { text?: string })?.text || ""),
-        )
-        .join("")
-    : String(raw || "");
-  const json = text.match(/\{[\s\S]*\}/)?.[0] || text;
-  const parsed = JSON.parse(json) as {
-    rankings?: Array<{ id?: unknown; score?: unknown; reasons?: unknown }>;
-  };
-  const byId = new Map<string, { score: number; reasons: string[] }>();
-  for (const entry of parsed.rankings || []) {
-    const id = String(entry.id || "");
-    const score = Number(entry.score);
-    if (!id || !Number.isFinite(score)) continue;
-    byId.set(id, {
-      score: Math.max(0, Math.min(100, Math.round(score))),
-      reasons: Array.isArray(entry.reasons)
-        ? entry.reasons.map(String).filter(Boolean).slice(0, 3)
-        : [],
-    });
-  }
-  if (!byId.size) throw new Error("Model returned no rankings");
-  jobRankCache.set(key, { expires: Date.now() + JOB_RANK_TTL, value: byId });
-  if (jobRankCache.size > 30) {
-    const oldest = [...jobRankCache.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
-    if (oldest) jobRankCache.delete(oldest[0]);
-  }
-  return byId;
-}
-
 export async function searchJobs(
   resumeText: string,
   prefsInput: Partial<JobPreferences>,
@@ -3014,37 +2901,6 @@ export async function searchJobs(
     return (b.postedAt || "").localeCompare(a.postedAt || "");
   });
 
-  let llmRanked = false;
-  if (scored.length) {
-    try {
-      const rankings = await llmRankJobs(
-        resumeText,
-        profile,
-        prefs,
-        scored.slice(0, 15),
-      );
-      if (rankings?.size) {
-        for (const job of scored.slice(0, 15)) {
-          const ranked = rankings.get(job.id);
-          if (!ranked) continue;
-          const blended = Math.round(job.match * 0.5 + ranked.score * 0.5);
-          job.match = Math.max(30, Math.min(99, Math.max(job.match, blended)));
-          job.reasons = [
-            ...new Set([...ranked.reasons, ...job.reasons]),
-          ].slice(0, 3);
-        }
-        scored.sort((a, b) => {
-          if (b.match !== a.match) return b.match - a.match;
-          return (b.postedAt || "").localeCompare(a.postedAt || "");
-        });
-        llmRanked = true;
-        console.log(`[jobs] OpenRouter ranked top ${Math.min(15, scored.length)} roles`);
-      }
-    } catch (error) {
-      console.warn("[jobs] OpenRouter ranking failed:", (error as Error).message);
-    }
-  }
-
   const byScore = (a: MatchedJob, b: MatchedJob) => {
     if (b.match !== a.match) return b.match - a.match;
     return (b.postedAt || "").localeCompare(a.postedAt || "");
@@ -3114,7 +2970,6 @@ export async function searchJobs(
     sources: sourceStatuses,
     scanned,
     seenHidden,
-    llmRanked,
     durationMs: Date.now() - started,
     run: {
       id: "",

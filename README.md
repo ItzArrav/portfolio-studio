@@ -16,10 +16,10 @@ Sign in: **https://portoflio2277.duckdns.org/login**
    free-tier providers. Target roles are required; the resume scan offers clickable
    role suggestions (OpenRouter + public LinkedIn title sampling) without auto-filling
    the field. LinkedIn browser search runs after the MCP/API providers.
-2. **Rank** each role by matching skills, title, location, seniority and recency, then
-   re-rank the top matches with OpenRouter. Missing requirements are shown as gaps, never
-   inserted into the resume or cover letter. Junior searches accept 0–2 year ranges and
-   1+ roles, but reject 2+ and unknown experience unless the title is explicitly entry-level.
+2. **Rank** each role by matching skills, title, location, seniority and recency. Missing
+   requirements are shown as gaps, never inserted into the resume or cover letter. Junior
+   searches accept 0–2 year ranges and 1+ roles, but reject 2+ and unknown experience unless
+   the title is explicitly entry-level.
 3. **Filter** by remote, location, seniority, keywords and internships only (intern,
    trainee, apprentice, graduate or fresher titles).
 4. **Prepare** a cover letter and application kit grounded in the resume. Applications are
@@ -78,7 +78,6 @@ npm run dev     # Vite on :5173, API on :3002
 | `OPENROUTER_BASE_URL` | no | Defaults to `https://openrouter.ai/api/v1` |
 | `LLM_MODEL` | no | Defaults to `openai/gpt-4o-mini` |
 | `ROLE_SUGGESTION_MODEL` | no | OpenRouter model for resume role suggestions. Defaults to `LLM_MODEL`. |
-| `JOB_RERANK_MODEL` | no | OpenRouter model for re-ranking the top job matches. Defaults to `LLM_MODEL`. |
 | `LINKEDIN_ROLE_SCRAPE` | no | Sample public LinkedIn titles for role suggestions. Default `true`. |
 | `LINKEDIN_BROWSER_ENABLED` | no | Browser-backed LinkedIn job search. Default `true`. |
 | `TOKEN_ENCRYPTION_KEY` | no | Base64 32-byte key for OAuth/TOTP encryption. Auto-generated in `data/token-key` if unset. |

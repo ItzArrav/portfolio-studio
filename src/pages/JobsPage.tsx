@@ -1352,7 +1352,6 @@ export default function JobsPage() {
                       <p>
                         {result.profile.focusLabel} · {strong} strong matches · {result.scanned}{" "}
                         roles scanned in {(result.durationMs / 1000).toFixed(1)}s
-                        {result.llmRanked ? " · AI-ranked with OpenRouter" : ""}
                       </p>
                       {searchNotice && (
                         <p className="search-summary-notice">{searchNotice}</p>

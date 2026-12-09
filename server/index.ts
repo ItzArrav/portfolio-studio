@@ -687,7 +687,6 @@ app.post(
         scanned: result.scanned,
         durationMs: result.durationMs,
         seenHidden: result.seenHidden,
-        llmRanked: result.llmRanked,
       },
     });
   }),
@@ -796,8 +795,7 @@ app.post(
           scanned: result.scanned,
           durationMs: result.durationMs,
           seenHidden: result.seenHidden,
-          llmRanked: result.llmRanked,
-        },
+          },
       });
       res.end();
     } catch (error) {
@@ -2052,7 +2050,6 @@ app.post(
         scanned: result.scanned,
         durationMs: result.durationMs,
         seenHidden: result.seenHidden,
-        llmRanked: result.llmRanked,
       },
     });
   }),

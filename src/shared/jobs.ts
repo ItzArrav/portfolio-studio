@@ -102,8 +102,6 @@ export type JobSearchResult = {
   scanned: number;
   durationMs: number;
   seenHidden?: number;
-  /** True when the top matches were re-ranked by OpenRouter. */
-  llmRanked?: boolean;
 };
 
 export type ApplicationStatus =
