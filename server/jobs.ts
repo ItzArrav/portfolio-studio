@@ -567,18 +567,17 @@ async function fetchNaukri(profile: JobProfile, prefs: JobPreferences): Promise<
 
   const effectiveSeniority =
     prefs.seniority === "auto" ? profile.seniority : prefs.seniority;
+  // Keep Naukri fast: one role and at most two cities. The other sources cover
+  // the remaining locations.
+  const naukriLocations = locations.slice(
+    0,
+    effectiveSeniority === "junior" ? 1 : 2,
+  );
   const roles = prefs.internshipsOnly
     ? ["internship", "intern", "trainee"]
     : [role];
-  if (
-    !prefs.internshipsOnly &&
-    effectiveSeniority === "junior" &&
-    !/fresher|trainee|graduate|intern/i.test(role)
-  ) {
-    roles.push(`${role} fresher`);
-  }
 
-  const cacheKey = `naukri:${roles.join("|").toLowerCase()}:${locations.join("|").toLowerCase()}`;
+  const cacheKey = `naukri:${roles.join("|").toLowerCase()}:${naukriLocations.join("|").toLowerCase()}`;
   const cached = cache.get(cacheKey);
   if (cached && cached.expires > Date.now()) return cached.data as Job[];
 
@@ -591,7 +590,7 @@ async function fetchNaukri(profile: JobProfile, prefs: JobPreferences): Promise<
       "--roles",
       ...roles,
       "--locations",
-      ...locations,
+      ...naukriLocations,
       "--days",
       effectiveSeniority === "junior" ? "30" : "14",
       "--max-pages",
@@ -601,7 +600,7 @@ async function fetchNaukri(profile: JobProfile, prefs: JobPreferences): Promise<
     ],
     {
       cwd: NAUKRI_DIR,
-      timeout: 180_000,
+      timeout: 110_000,
       maxBuffer: 20 * 1024 * 1024,
       env: { ...process.env, PYTHONUNBUFFERED: "1" },
     },
@@ -614,11 +613,11 @@ async function fetchNaukri(profile: JobProfile, prefs: JobPreferences): Promise<
 
   const raw = JSON.parse(line.slice(5));
   console.log(
-    `[naukri] ${roles.join(" / ")} | ${locations.join(", ")} | ${Array.isArray(raw) ? raw.length : 0} raw jobs`,
+    `[naukri] ${roles.join(" / ")} | ${naukriLocations.join(", ")} | ${Array.isArray(raw) ? raw.length : 0} raw jobs`,
   );
   const jobs: Job[] = (Array.isArray(raw) ? raw : [])
     .map((j: any) => {
-      const loc = String(j.location || locations[0]).slice(0, 120);
+      const loc = String(j.location || naukriLocations[0]).slice(0, 120);
       const description = [
         j.title,
         j.company ? `Company: ${j.company}` : "",
@@ -2488,6 +2487,7 @@ function seniorityEligible(job: Job, profile: JobProfile, prefs: JobPreferences)
       if (highTitle) return false;
       if (exp.min !== null && exp.min > 2) return false;
       if (exp.max !== null && exp.max > 2) return false;
+      if (exp.min !== null && exp.max === null && exp.min >= 2) return false;
       return true;
     }
     if (wanted === "mid" && /principal|staff|director|head|\bvp\b|chief/.test(title)) return false;
@@ -2502,6 +2502,8 @@ function seniorityEligible(job: Job, profile: JobProfile, prefs: JobPreferences)
     // Junior searches are hard-capped at 0–2 years of required experience.
     if (exp.min !== null && exp.min > 2) return false;
     if (exp.max !== null && exp.max > 2) return false;
+    // "2+ years" is open-ended and can mean well above 2 years.
+    if (exp.min !== null && exp.max === null && exp.min >= 2) return false;
     if (exp.min === null && exp.max === null) {
       if (/mid[ -]?level/i.test(`${job.title} ${job.description}`)) return false;
       if (/\b(?:ii|iii|iv)\b|\b(?:engineer|developer|analyst)\s*(?:2|3|4)\b/i.test(title)) {
@@ -2783,9 +2785,12 @@ async function llmRankJobs(
   const prompt = [
     "You are a strict recruiter ranking jobs for one candidate.",
     "Score each job from 0 to 100 for fit against the resume evidence.",
+    "Calibration: 80–100 strong fit; 65–79 good fit; 45–64 plausible stretch; below 45 poor fit.",
     "Rules:",
     "- Judge only from the resume and the job fields provided.",
     "- Do not reward skills or experience the resume does not show.",
+    "- Do not penalize missing nice-to-have tools when the core role and skills match.",
+    "- Be fair to early-career candidates with relevant projects.",
     "- Prefer titles and responsibilities that match the candidate's actual work.",
     "- Respect location and remote preference.",
     `- Target seniority is ${wanted}.`,
@@ -3011,10 +3016,8 @@ export async function searchJobs(
         for (const job of scored.slice(0, 15)) {
           const ranked = rankings.get(job.id);
           if (!ranked) continue;
-          job.match = Math.max(
-            30,
-            Math.min(99, Math.round(job.match * 0.4 + ranked.score * 0.6)),
-          );
+          const blended = Math.round(job.match * 0.5 + ranked.score * 0.5);
+          job.match = Math.max(30, Math.min(99, Math.max(job.match, blended)));
           job.reasons = [
             ...new Set([...ranked.reasons, ...job.reasons]),
           ].slice(0, 3);
