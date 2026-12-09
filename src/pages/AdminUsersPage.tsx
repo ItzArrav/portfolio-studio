@@ -13,8 +13,12 @@ import {
 import {
   createUser,
   deleteUser,
+  disableTwoFactor,
+  enableTwoFactor,
   fetchMe,
+  fetchTwoFactorStatus,
   fetchUsers,
+  setupTwoFactor,
   updateUser,
   type AdminUser,
   type UserRole,
@@ -33,14 +37,23 @@ export default function AdminUsersPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<UserRole>("user");
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
+  const [twoFactorSetup, setTwoFactorSetup] = useState<{
+    secret: string;
+    otpauth: string;
+  } | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [twoFactorBusy, setTwoFactorBusy] = useState(false);
+  const [twoFactorError, setTwoFactorError] = useState("");
 
   useEffect(() => {
     let alive = true;
-    Promise.all([fetchUsers(), fetchMe()])
-      .then(([list, me]) => {
+    Promise.all([fetchUsers(), fetchMe(), fetchTwoFactorStatus()])
+      .then(([list, me, twoFactor]) => {
         if (!alive) return;
         setUsers(list);
         setMeId(me.id);
+        setTwoFactorEnabled(twoFactor.enabled);
       })
       .catch((err) => alive && setError((err as Error).message))
       .finally(() => alive && setLoading(false));
@@ -115,6 +128,50 @@ export default function AdminUsersPage() {
   const superadmins = users.filter((user) => user.role === "superadmin" && user.active);
   const canRemoveAdmin = superadmins.length > 1;
 
+  async function startTwoFactor() {
+    setTwoFactorBusy(true);
+    setTwoFactorError("");
+    try {
+      setTwoFactorSetup(await setupTwoFactor());
+    } catch (err) {
+      setTwoFactorError((err as Error).message);
+    } finally {
+      setTwoFactorBusy(false);
+    }
+  }
+
+  async function confirmTwoFactor() {
+    setTwoFactorBusy(true);
+    setTwoFactorError("");
+    try {
+      await enableTwoFactor(twoFactorCode);
+      setTwoFactorEnabled(true);
+      setTwoFactorSetup(null);
+      setTwoFactorCode("");
+      setNotice("Two-factor authentication enabled.");
+    } catch (err) {
+      setTwoFactorError((err as Error).message);
+    } finally {
+      setTwoFactorBusy(false);
+    }
+  }
+
+  async function turnOffTwoFactor() {
+    setTwoFactorBusy(true);
+    setTwoFactorError("");
+    try {
+      await disableTwoFactor(twoFactorCode);
+      setTwoFactorEnabled(false);
+      setTwoFactorSetup(null);
+      setTwoFactorCode("");
+      setNotice("Two-factor authentication disabled.");
+    } catch (err) {
+      setTwoFactorError((err as Error).message);
+    } finally {
+      setTwoFactorBusy(false);
+    }
+  }
+
   return (
     <div className="admin-page" data-theme="ember">
       <header className="admin-nav">
@@ -142,6 +199,95 @@ export default function AdminUsersPage() {
             searches, applications and alerts.
           </p>
         </header>
+
+        <section className="admin-2fa">
+          <div className="admin-2fa-head">
+            <div>
+              <span className="admin-kicker">
+                <Shield size={12} /> Account security
+              </span>
+              <h2>Two-factor authentication</h2>
+              <p>
+                {twoFactorEnabled
+                  ? "Enabled. You will need your authenticator code when signing in."
+                  : "Optional TOTP protection for this superadmin account."}
+              </p>
+            </div>
+            {!twoFactorEnabled && !twoFactorSetup && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={startTwoFactor}
+                disabled={twoFactorBusy}
+              >
+                {twoFactorBusy ? <Loader2 className="spin" size={14} /> : <Shield size={14} />}
+                Set up 2FA
+              </button>
+            )}
+          </div>
+
+          {twoFactorSetup && !twoFactorEnabled && (
+            <div className="admin-2fa-setup">
+              <p>
+                Add this secret to Google Authenticator, Authy, 1Password or any TOTP app.
+              </p>
+              <code>{twoFactorSetup.secret}</code>
+              <a href={twoFactorSetup.otpauth}>Open in authenticator app</a>
+              <div>
+                <input
+                  value={twoFactorCode}
+                  onChange={(event) =>
+                    setTwoFactorCode(event.target.value.replace(/\D/g, "").slice(0, 6))
+                  }
+                  inputMode="numeric"
+                  placeholder="6-digit code"
+                  maxLength={6}
+                />
+                <button
+                  type="button"
+                  className="btn btn-accent"
+                  onClick={confirmTwoFactor}
+                  disabled={twoFactorBusy || twoFactorCode.length !== 6}
+                >
+                  {twoFactorBusy ? <Loader2 className="spin" size={14} /> : <Check size={14} />}
+                  Enable
+                </button>
+              </div>
+            </div>
+          )}
+
+          {twoFactorEnabled && (
+            <div className="admin-2fa-setup">
+              <p>Enter a current authenticator code to turn 2FA off.</p>
+              <div>
+                <input
+                  value={twoFactorCode}
+                  onChange={(event) =>
+                    setTwoFactorCode(event.target.value.replace(/\D/g, "").slice(0, 6))
+                  }
+                  inputMode="numeric"
+                  placeholder="6-digit code"
+                  maxLength={6}
+                />
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={turnOffTwoFactor}
+                  disabled={twoFactorBusy || twoFactorCode.length !== 6}
+                >
+                  {twoFactorBusy ? <Loader2 className="spin" size={14} /> : null}
+                  Disable 2FA
+                </button>
+              </div>
+            </div>
+          )}
+
+          {twoFactorError && (
+            <p className="admin-2fa-error">
+              <AlertCircle size={13} /> {twoFactorError}
+            </p>
+          )}
+        </section>
 
         <form className="admin-create" onSubmit={create}>
           <label>
@@ -208,7 +354,7 @@ export default function AdminUsersPage() {
                   <th>Role</th>
                   <th>Status</th>
                   <th>Created</th>
-                  <th>Last login</th>
+                  <th>Last sign-in</th>
                   <th aria-label="Actions" />
                 </tr>
               </thead>
@@ -217,12 +363,12 @@ export default function AdminUsersPage() {
                   const self = user.id === meId;
                   return (
                     <tr key={user.id}>
-                      <td>
+                      <td data-label="User">
                         <strong>{user.username}</strong>
                         {self && <span className="admin-self">you</span>}
                         {user.email && <span className="admin-email">{user.email}</span>}
                       </td>
-                      <td>
+                      <td data-label="Role">
                         <select
                           value={user.role}
                           disabled={self || busy === user.id}
@@ -234,7 +380,7 @@ export default function AdminUsersPage() {
                           <option value="superadmin">Superadmin</option>
                         </select>
                       </td>
-                      <td>
+                      <td data-label="Status">
                         <button
                           type="button"
                           className={`admin-status ${user.active ? "is-on" : "is-off"}`}
@@ -244,16 +390,16 @@ export default function AdminUsersPage() {
                           {user.active ? "Active" : "Disabled"}
                         </button>
                       </td>
-                      <td>{new Date(user.createdAt).toLocaleDateString()}</td>
-                      <td>
+                      <td data-label="Created">{new Date(user.createdAt).toLocaleDateString()}</td>
+                      <td data-label="Last sign-in">
                         {user.lastLoginAt
                           ? new Date(user.lastLoginAt).toLocaleString(undefined, {
                               dateStyle: "medium",
                               timeStyle: "short",
                             })
-                          : "Never"}
+                          : "No sign-in yet"}
                       </td>
-                      <td className="admin-actions">
+                      <td className="admin-actions" data-label="Actions">
                         <button
                           type="button"
                           onClick={() => resetPassword(user)}
@@ -279,8 +425,6 @@ export default function AdminUsersPage() {
             </table>
           </div>
         )}
-        <p className="admin-table-hint">Swipe the table sideways to see status and actions.</p>
-
         <p className="admin-foot">
           At least one active superadmin is required. You cannot change your own role,
           deactivate yourself or delete your own account.

@@ -42,6 +42,7 @@ import type {
   JobApplication,
   JobPreferences,
   JobSearchResult,
+  JobSourceStatus,
   MatchedJob,
   ResumeRoleScan,
 } from "../shared/jobs";
@@ -283,6 +284,14 @@ export default function JobsPage() {
   const [error, setError] = useState("");
   const [warning, setWarning] = useState("");
   const [result, setResult] = useState<JobSearchResult | null>(null);
+  const [liveSources, setLiveSources] = useState<JobSourceStatus[]>([]);
+  const [lastSearchAt, setLastSearchAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("portfolio-last-search");
+    } catch {
+      return null;
+    }
+  });
   const [roleScan, setRoleScan] = useState<ResumeRoleScan | null>(null);
   const [roleScanState, setRoleScanState] = useState<
     "idle" | "scanning" | "ready" | "error"
@@ -496,14 +505,26 @@ export default function JobsPage() {
       return;
     }
     setStage("working");
+    setLiveSources([]);
     try {
       const res = await searchJobs({
         file: mode === "upload" ? file || undefined : undefined,
         resumeText: mode === "paste" ? pasted : undefined,
         preferences: prefs,
         includeSeen,
+        onSource: (source) =>
+          setLiveSources((current) => [
+            ...current.filter((entry) => entry.source !== source.source),
+            source,
+          ]),
       });
       setResult(res);
+      setLastSearchAt(res.createdAt);
+      try {
+        localStorage.setItem("portfolio-last-search", res.createdAt);
+      } catch {
+        /* ignore private-mode storage failures */
+      }
       setAlertEmail(res.profile.email || "");
       setProgress(100);
       setStepIndex(STEPS.length - 1);
@@ -962,6 +983,15 @@ export default function JobsPage() {
                 </p>
               </div>
               <div className="jobs-workspace-links">
+                {lastSearchAt && (
+                  <span className="jobs-last-search">
+                    Last search{" "}
+                    {new Date(lastSearchAt).toLocaleDateString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                    })}
+                  </span>
+                )}
                 <Link to="/studio/resume" className="jobs-text-link">
                   Tailor resume
                 </Link>
@@ -1149,11 +1179,16 @@ export default function JobsPage() {
                             }
                           >
                             <option value="auto">Auto from resume</option>
-                            <option value="junior">Junior</option>
+                            <option value="junior">Junior (0–2 years)</option>
                             <option value="mid">Mid-level</option>
                             <option value="senior">Senior</option>
                             <option value="lead">Lead / staff</option>
                           </select>
+                          {prefs.seniority === "junior" && (
+                            <small className="job-field-hint">
+                              Only roles requiring 0–2 years are shown.
+                            </small>
+                          )}
                         </label>
                       </div>
                       <label className="field">
@@ -1282,8 +1317,22 @@ export default function JobsPage() {
                         </li>
                       ))}
                     </ol>
+                    {liveSources.length > 0 && (
+                      <div className="live-source-list" aria-live="polite">
+                        {liveSources.map((source) => (
+                          <span
+                            key={source.source}
+                            className={`live-source ${source.ok ? "is-ok" : "is-fail"}`}
+                            title={source.error || ""}
+                          >
+                            {source.label}
+                            <em>{source.ok ? source.count : "failed"}</em>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <p className="studio-fine">
-                      Usually 5–15 seconds. Some job sources can be slower than others.
+                      Sources report in as they finish. Naukri and browser LinkedIn run last.
                     </p>
                   </div>
                 )}
@@ -1301,6 +1350,7 @@ export default function JobsPage() {
                       <p>
                         {result.profile.focusLabel} · {strong} strong matches · {result.scanned}{" "}
                         roles scanned in {(result.durationMs / 1000).toFixed(1)}s
+                        {result.llmRanked ? " · AI-ranked with OpenRouter" : ""}
                       </p>
                       {searchNotice && (
                         <p className="search-summary-notice">{searchNotice}</p>
@@ -1850,6 +1900,9 @@ export default function JobsPage() {
                     <h2>Applications</h2>
                   </div>
                   <div className="applications-filter">
+                    <a className="btn btn-ghost" href="/api/applications/export.csv">
+                      <Download size={13} /> Export CSV
+                    </a>
                     <select
                       value={appFilter}
                       onChange={(e) => setAppFilter(e.target.value as typeof appFilter)}

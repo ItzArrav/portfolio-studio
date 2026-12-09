@@ -91,14 +91,20 @@ import {
   clearSessionCookie,
   createUserByAdmin,
   deleteUserByAdmin,
+  disableTwoFactor,
+  enableTwoFactor,
   initAuth,
   isSuperadmin,
   listUsers,
+  markLogin,
   primaryUsername,
   register,
   sessionUser,
   setSessionCookie,
+  setupTwoFactor,
+  twoFactorStatus,
   updateUserByAdmin,
+  verifyUserTwoFactor,
   type UserRole,
 } from "./auth.js";
 
@@ -386,14 +392,90 @@ app.post(
       res.status(400).json({ error: "Enter your username and password." });
       return;
     }
-    const user = authenticate(username, password);
+    const user = await authenticate(username, password);
     if (!user) {
       res.status(401).json({ error: "Wrong username or password." });
       return;
     }
+    if (user.totpEnabled) {
+      const code = String(req.body?.code || "").trim();
+      if (!code) {
+        res.json({ twoFactorRequired: true });
+        return;
+      }
+      if (!verifyUserTwoFactor(user, code)) {
+        res.status(401).json({ error: "Wrong authenticator code." });
+        return;
+      }
+    }
+    await markLogin(user);
     setSessionCookie(res, user);
     console.log(`[auth] signed in ${user.username}`);
-    res.json({ user: { id: user.id, username: user.username, role: user.role } });
+    res.json({
+      user: {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        twoFactorEnabled: Boolean(user.totpEnabled),
+      },
+    });
+  }),
+);
+
+app.get(
+  "/api/auth/2fa/status",
+  requireStudio,
+  ah(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json(twoFactorStatus(sessionUser(req)!.id) || { enabled: false });
+  }),
+);
+
+app.post(
+  "/api/auth/2fa/setup",
+  requireStudio,
+  rateLimit("auth-2fa-setup", 10, 60 * 60 * 1000),
+  ah(async (req, res) => {
+    const result = await setupTwoFactor(sessionUser(req)!.id);
+    if ("error" in result) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  }),
+);
+
+app.post(
+  "/api/auth/2fa/enable",
+  requireStudio,
+  rateLimit("auth-2fa-enable", 20, 60 * 60 * 1000),
+  ah(async (req, res) => {
+    const result = await enableTwoFactor(
+      sessionUser(req)!.id,
+      String(req.body?.code || ""),
+    );
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  }),
+);
+
+app.post(
+  "/api/auth/2fa/disable",
+  requireStudio,
+  rateLimit("auth-2fa-disable", 20, 60 * 60 * 1000),
+  ah(async (req, res) => {
+    const result = await disableTwoFactor(
+      sessionUser(req)!.id,
+      String(req.body?.code || ""),
+    );
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
   }),
 );
 
@@ -605,8 +687,125 @@ app.post(
         scanned: result.scanned,
         durationMs: result.durationMs,
         seenHidden: result.seenHidden,
+        llmRanked: result.llmRanked,
       },
     });
+  }),
+);
+
+app.post(
+  "/api/jobs/search/stream",
+  requireStudio,
+  rateLimit("jobs-search", 8, 60 * 60 * 1000),
+  upload.single("resume"),
+  ah(async (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+    const send = (payload: unknown) => {
+      if (!res.writableEnded) res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) res.write(": ping\n\n");
+    }, 15_000);
+
+    try {
+      let resumeText = "";
+      let filename = "pasted-resume.txt";
+      if (req.file) {
+        filename = req.file.originalname.slice(0, 120);
+        try {
+          resumeText = await extractResume(req.file.buffer, req.file.originalname);
+        } catch (err) {
+          send({ type: "error", error: (err as Error).message });
+          res.end();
+          return;
+        }
+      } else if (
+        typeof req.body?.resumeText === "string" &&
+        req.body.resumeText.trim().length > 200
+      ) {
+        resumeText = req.body.resumeText.replace(/\r\n?/g, "\n").trim().slice(0, 60_000);
+      } else {
+        send({ type: "error", error: "Add a resume file or paste at least a few lines." });
+        res.end();
+        return;
+      }
+
+      const requestedRoles = String(req.body?.roles || "")
+        .split(/[,;/]/)
+        .map((role) => role.trim())
+        .filter(Boolean);
+      if (!requestedRoles.length) {
+        send({
+          type: "error",
+          error: "Add at least one target role. Separate multiple roles with commas.",
+        });
+        res.end();
+        return;
+      }
+
+      const seniorityRaw = String(req.body?.seniority || "auto");
+      const result = await searchJobs(
+        resumeText,
+        {
+          roles: String(req.body?.roles || ""),
+          location: String(req.body?.location || ""),
+          remoteOnly: String(req.body?.remoteOnly ?? "false") === "true",
+          includeWorldwide: String(req.body?.includeWorldwide ?? "true") !== "false",
+          seniority: (["auto", "junior", "mid", "senior", "lead"] as const).includes(
+            seniorityRaw as any,
+          )
+            ? (seniorityRaw as any)
+            : "auto",
+          keywords: String(req.body?.keywords || ""),
+        },
+        {
+          owner: ownerOf(req),
+          includeSeen: String(req.body?.includeSeen ?? "false") === "true",
+          onSource: (source) => send({ type: "source", source }),
+        },
+      );
+
+      const id = nanoid(16);
+      const run = {
+        ...result.run,
+        id,
+        owner: ownerOf(req),
+        createdAt: new Date().toISOString(),
+        jobs: result.jobs,
+        sources: result.sources,
+        scanned: result.scanned,
+        durationMs: result.durationMs,
+      };
+      await saveRun(run);
+      console.log(
+        `[jobs] ${id} · ${result.scanned} scanned · ${result.jobs.length} matches · ${result.durationMs}ms · ${filename}`,
+      );
+      send({
+        type: "result",
+        result: {
+          runId: id,
+          createdAt: run.createdAt,
+          profile: result.profile,
+          preferences: result.preferences,
+          jobs: result.jobs,
+          sources: result.sources,
+          scanned: result.scanned,
+          durationMs: result.durationMs,
+          seenHidden: result.seenHidden,
+          llmRanked: result.llmRanked,
+        },
+      });
+      res.end();
+    } catch (error) {
+      send({ type: "error", error: (error as Error).message });
+      res.end();
+    } finally {
+      clearInterval(heartbeat);
+    }
   }),
 );
 
@@ -775,6 +974,60 @@ app.post(
 app.get("/api/applications", requireStudio, ah(async (req, res) => {
   res.json({ applications: await listApplications(ownerOf(req)) });
 }));
+
+app.get(
+  "/api/applications/export.csv",
+  requireStudio,
+  ah(async (req, res) => {
+    const apps = await listApplications(ownerOf(req));
+    const cell = (value: unknown) => {
+      const text = String(value ?? "")
+        .replace(/\r?\n/g, " ")
+        .replace(/"/g, '""');
+      const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
+      return `"${safe}"`;
+    };
+    const headers = [
+      "id",
+      "status",
+      "title",
+      "company",
+      "location",
+      "source",
+      "match",
+      "url",
+      "appliedAt",
+      "createdAt",
+      "updatedAt",
+      "coverLetter",
+    ];
+    const rows = apps.map((app) =>
+      [
+        app.id,
+        app.status,
+        app.job.title,
+        app.job.company,
+        app.job.location,
+        app.job.source,
+        app.match,
+        app.job.url,
+        app.appliedAt,
+        app.createdAt,
+        app.updatedAt,
+        app.coverLetter,
+      ]
+        .map(cell)
+        .join(","),
+    );
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="portfolio-applications-${stamp}.csv"`,
+    );
+    res.send(`\uFEFF${[headers.map(cell).join(","), ...rows].join("\r\n")}\r\n`);
+  }),
+);
 
 app.patch(
   "/api/applications/:id",
@@ -1799,6 +2052,7 @@ app.post(
         scanned: result.scanned,
         durationMs: result.durationMs,
         seenHidden: result.seenHidden,
+        llmRanked: result.llmRanked,
       },
     });
   }),

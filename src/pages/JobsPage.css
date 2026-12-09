@@ -900,6 +900,13 @@
   color: var(--pro-ink);
 }
 
+.applications-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .applications-filter select,
 .application-side select,
 .kit-status select {
@@ -1999,4 +2006,46 @@
 
 .role-suggestion-list .skill-chip {
   background: #fffdf8;
+}
+
+.live-source-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 12px;
+}
+
+.live-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border: 1px solid var(--pro-line);
+  border-radius: 999px;
+  background: #fffdf8;
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 650;
+  color: var(--pro-subtle);
+}
+
+.live-source em {
+  font-style: normal;
+  font-weight: 800;
+  color: var(--pro-ink);
+}
+
+.live-source.is-fail {
+  border-color: #e4b4a6;
+  color: #a33a24;
+}
+
+.live-source.is-fail em {
+  color: #a33a24;
+}
+
+.jobs-last-search {
+  font-size: 10px;
+  color: var(--pro-subtle);
+  white-space: nowrap;
 }

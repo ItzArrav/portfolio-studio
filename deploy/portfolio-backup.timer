@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Portfolio Studio backup nightly
+Requires=portfolio-backup.service
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+RandomizedDelaySec=900
+
+[Install]
+WantedBy=timers.target

@@ -5,6 +5,8 @@ import { promisify } from "node:util";
 import { googleSerp } from "./hasdata.js";
 import { callLazeeTool, hasLazeeConnection } from "./lazee.js";
 import { hasMailTransport, sendMail } from "./mailer.js";
+import { listApplications, listRuns } from "./jobStore.js";
+import { listAllInterviews } from "./workspace.js";
 import type { MailOutcome } from "./mailer.js";
 
 const execFileAsync = promisify(execFile);
@@ -37,11 +39,21 @@ export type HealthCheck = {
   latencyMs: number;
 };
 
+export type HealthSnapshot = {
+  prepared: number;
+  applied: number;
+  offers: number;
+  upcomingInterviews: number;
+  latestSearchAt: string | null;
+  newRolesLast7d: number;
+};
+
 export type HealthReport = {
   generatedAt: string;
   ok: boolean;
   checks: HealthCheck[];
   summary: { ok: number; failed: number; disabled: number };
+  snapshot: HealthSnapshot;
 };
 
 type HealthState = {
@@ -401,6 +413,27 @@ export async function runHealthChecks(): Promise<HealthReport> {
   }
   checks.push(await checkNaukri());
 
+  const [applications, interviews, runs] = await Promise.all([
+    listApplications(),
+    listAllInterviews(),
+    listRuns(),
+  ]);
+  const now = Date.now();
+  const weekAgo = now - 7 * 86_400_000;
+  const latestSearch = runs[0] || null;
+  const snapshot: HealthSnapshot = {
+    prepared: applications.filter((app) => app.status === "prepared").length,
+    applied: applications.filter((app) => app.status === "applied").length,
+    offers: applications.filter((app) => app.status === "offer").length,
+    upcomingInterviews: interviews.filter(
+      (item) => !item.done && new Date(item.scheduledAt).getTime() >= now,
+    ).length,
+    latestSearchAt: latestSearch?.createdAt || null,
+    newRolesLast7d: (latestSearch?.jobs || []).filter(
+      (job) => job.postedAt && new Date(job.postedAt).getTime() >= weekAgo,
+    ).length,
+  };
+
   const summary = {
     ok: checks.filter((entry) => entry.status === "ok").length,
     failed: checks.filter((entry) => entry.status === "fail").length,
@@ -411,6 +444,7 @@ export async function runHealthChecks(): Promise<HealthReport> {
     ok: summary.failed === 0,
     checks,
     summary,
+    snapshot,
   };
 }
 
@@ -427,6 +461,19 @@ function reportText(report: HealthReport): string {
     })} (${REPORT_TIMEZONE})`,
     "",
     `${report.summary.ok} working · ${report.summary.failed} failing · ${report.summary.disabled} disabled`,
+    "",
+    "Job search snapshot",
+    `Prepared: ${report.snapshot.prepared} · Applied: ${report.snapshot.applied} · Offers: ${report.snapshot.offers}`,
+    `Upcoming interviews: ${report.snapshot.upcomingInterviews}`,
+    `Latest search: ${
+      report.snapshot.latestSearchAt
+        ? new Date(report.snapshot.latestSearchAt).toLocaleString("en-IN", {
+            timeZone: REPORT_TIMEZONE,
+            dateStyle: "medium",
+            timeStyle: "short",
+          })
+        : "no search yet"
+    } · New roles in last 7 days: ${report.snapshot.newRolesLast7d}`,
     "",
     ...report.checks.map(
       (entry) =>
@@ -459,6 +506,19 @@ function reportHtml(report: HealthReport): string {
       <p style="margin:0 0 6px;color:#8a5220;font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase">Weekly health report</p>
       <h1 style="margin:0 0 6px;font-size:26px">Portfolio Jobs API health</h1>
       <p style="margin:0 0 18px;color:#6b6457">${report.summary.ok} working · ${report.summary.failed} failing · ${report.summary.disabled} disabled</p>
+      <div style="margin:0 0 18px;padding:12px 14px;border:1px solid #e4dccd;border-radius:10px;background:#fbf7ef;color:#5b554b;font-size:12px;line-height:1.7">
+        <strong style="color:#171512">Job search snapshot</strong><br>
+        Prepared <strong>${report.snapshot.prepared}</strong> · Applied <strong>${report.snapshot.applied}</strong> · Offers <strong>${report.snapshot.offers}</strong> · Upcoming interviews <strong>${report.snapshot.upcomingInterviews}</strong><br>
+        New roles in last 7 days: <strong>${report.snapshot.newRolesLast7d}</strong> · Latest search: ${
+          report.snapshot.latestSearchAt
+            ? new Date(report.snapshot.latestSearchAt).toLocaleString("en-IN", {
+                timeZone: REPORT_TIMEZONE,
+                dateStyle: "medium",
+                timeStyle: "short",
+              })
+            : "no search yet"
+        }
+      </div>
       <table style="width:100%;border-collapse:collapse;font-size:13px">
         <thead><tr><th align="left" style="padding:8px 6px;border-bottom:1px solid #ded8cc">Provider</th><th align="left" style="padding:8px 6px;border-bottom:1px solid #ded8cc">Status</th><th align="left" style="padding:8px 6px;border-bottom:1px solid #ded8cc">Detail</th></tr></thead>
         <tbody>

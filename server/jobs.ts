@@ -596,6 +596,7 @@ async function fetchNaukri(profile: JobProfile, prefs: JobPreferences): Promise<
       effectiveSeniority === "junior" ? "30" : "14",
       "--max-pages",
       "1",
+      ...(effectiveSeniority === "junior" ? ["--max-exp", "2"] : []),
       "--json",
     ],
     {
@@ -700,7 +701,7 @@ function friendlyApiError(name: string, error: unknown): Error {
  * (`site:linkedin.com/jobs/view`) instead, which returns title/company/location
  * without touching LinkedIn directly.
  */
-export async function fetchLinkedIn(profile: JobProfile, prefs: JobPreferences): Promise<Job[]> {
+async function fetchLinkedInSerp(profile: JobProfile, prefs: JobPreferences): Promise<Job[]> {
   if (process.env.LINKEDIN_ENABLED === "false") return [];
   if (!process.env.HASDATA_API_KEY) return [];
 
@@ -831,6 +832,137 @@ export async function fetchLinkedIn(profile: JobProfile, prefs: JobPreferences):
 
   cache.set(cacheKey, { expires: Date.now() + 15 * 60 * 1000, data: jobs });
   return jobs;
+}
+
+const LINKEDIN_JOBS_SCRIPT = path.resolve("server/linkedin_jobs.py");
+const linkedInJobsCache = new Map<string, { expires: number; data: Job[] }>();
+
+async function fetchLinkedInBrowser(
+  profile: JobProfile,
+  prefs: JobPreferences,
+): Promise<Job[]> {
+  if (process.env.LINKEDIN_BROWSER_ENABLED === "false") return [];
+  const role = firstRole(profile, prefs).replace(/\s+/g, " ").trim().slice(0, 100);
+  const location = linkedInSearchLocation(prefs.location || profile.location);
+  if (!role || !fs.existsSync(LINKEDIN_JOBS_SCRIPT) || !fs.existsSync(NAUKRI_PYTHON)) {
+    return [];
+  }
+  const queries =
+    prefs.seniority === "junior" ? [role, `${role} fresher`] : [role];
+  const cacheKey = `linkedin-browser:${queries.join("|").toLowerCase()}:${location.toLowerCase()}`;
+  const cached = linkedInJobsCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.data;
+
+  const { stdout } = await execFileAsync(
+    NAUKRI_PYTHON,
+    [
+      LINKEDIN_JOBS_SCRIPT,
+      "--queries",
+      ...queries,
+      "--location",
+      location,
+      "--limit",
+      "30",
+    ],
+    {
+      cwd: process.cwd(),
+      timeout: 90_000,
+      maxBuffer: 12 * 1024 * 1024,
+      env: { ...process.env, HOME: process.env.HOME || process.cwd() },
+    },
+  );
+  const line = stdout
+    .split("\n")
+    .map((entry) => entry.trim())
+    .reverse()
+    .find((entry) => entry.startsWith("JSON|"));
+  if (!line) return [];
+  const rows = JSON.parse(line.slice(5));
+  if (!Array.isArray(rows)) return [];
+
+  const relativeDate = (value: string): string | null => {
+    const match = String(value || "").match(
+      /(\d+)\s+(minute|hour|day|week|month)s?\s+ago/i,
+    );
+    if (!match) return null;
+    const amount = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    const ms =
+      unit === "minute"
+        ? 60_000
+        : unit === "hour"
+          ? 3_600_000
+          : unit === "day"
+            ? 86_400_000
+            : unit === "week"
+              ? 7 * 86_400_000
+              : 30 * 86_400_000;
+    return new Date(Date.now() - amount * ms).toISOString();
+  };
+
+  const jobs = rows
+    .map((row: any): Job | null => {
+      const url = String(row.url || "").trim();
+      const title = String(row.title || "").trim();
+      if (!url || !title) return null;
+      const company = String(row.company || "LinkedIn").trim() || "LinkedIn";
+      const place = String(row.location || location).trim();
+      const postedText = String(row.postedText || "").trim();
+      return {
+        id: jobId(url),
+        title,
+        company,
+        location: locationLabel(place),
+        remote: /\bremote\b/i.test(`${place} ${title}`),
+        salary: "",
+        description: `${title} at ${company}. ${place}.${postedText ? ` ${postedText}.` : ""}`,
+        url,
+        source: "linkedin" as const,
+        sourceLabel: "LinkedIn · browser",
+        sourceUrl: "https://www.linkedin.com/jobs/",
+        postedAt: dateIso(row.postedAt) || relativeDate(postedText),
+        tags: ["LinkedIn", "Browser"],
+        locationRestrictions: [place].filter(Boolean),
+      };
+    })
+    .filter((job: Job | null): job is Job => Boolean(job));
+
+  linkedInJobsCache.set(cacheKey, {
+    expires: Date.now() + 15 * 60 * 1000,
+    data: jobs,
+  });
+  return jobs;
+}
+
+export async function fetchLinkedIn(
+  profile: JobProfile,
+  prefs: JobPreferences,
+): Promise<Job[]> {
+  if (process.env.LINKEDIN_ENABLED === "false") return [];
+  const results = await Promise.allSettled([
+    fetchLinkedInBrowser(profile, prefs),
+    fetchLinkedInSerp(profile, prefs),
+  ]);
+  const jobs = results.flatMap((result) =>
+    result.status === "fulfilled" ? result.value : [],
+  );
+  if (!jobs.length) {
+    const errors = results
+      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+      .map((result) => String(result.reason?.message || result.reason));
+    if (errors.length === results.length && errors.length) {
+      throw new Error(`LinkedIn: ${errors.join(" · ").slice(0, 240)}`);
+    }
+    return [];
+  }
+  const byUrl = new Map<string, Job>();
+  for (const job of jobs) {
+    const existing = byUrl.get(job.url);
+    if (!existing || job.description.length > existing.description.length) {
+      byUrl.set(job.url, job);
+    }
+  }
+  return [...byUrl.values()];
 }
 
 function jobSpySafe(value: string): string {
@@ -1090,7 +1222,7 @@ async function fetchTheirStack(profile: JobProfile, prefs: JobPreferences): Prom
     limit: Math.min(25, Number(process.env.THEIRSTACK_LIMIT || 25)),
     page: 0,
   };
-  if (prefs.seniority === "junior") body.job_seniority_or = ["junior", "mid_level"];
+  if (prefs.seniority === "junior") body.job_seniority_or = ["junior"];
   if (location) body.job_country_code_or = [countryCode(location).toUpperCase()];
   else body.workplace_types_or = ["remote"];
   if (prefs.remoteOnly) body.workplace_types_or = ["remote"];
@@ -1165,7 +1297,7 @@ async function fetchHirebase(profile: JobProfile, prefs: JobPreferences): Promis
     sort_by: "date_posted",
     sort_order: "desc",
   };
-  if (prefs.seniority === "junior") body.experience = ["Entry", "Junior", "Mid"];
+  if (prefs.seniority === "junior") body.experience = ["Entry", "Junior"];
 
   if (prefs.remoteOnly) {
     body.location_types = ["Remote"];
@@ -1416,7 +1548,6 @@ const PROVIDERS: Provider[] = [
   { source: "weworkremotely", label: "We Work Remotely", sourceUrl: "https://weworkremotely.com", fetch: fetchWwr },
   { source: "workingnomads", label: "Working Nomads", sourceUrl: "https://www.workingnomads.com", fetch: fetchWorkingNomads },
   { source: "naukri", label: "Naukri", sourceUrl: "https://www.naukri.com", fetch: fetchNaukri },
-  { source: "linkedin", label: "LinkedIn", sourceUrl: "https://www.linkedin.com/jobs/", fetch: fetchLinkedIn },
   ...(process.env.JOBSPY_ENABLED !== "false"
     ? [{ source: "jobspy" as const, label: "JobSpy (Indeed)", sourceUrl: "https://github.com/Bunsly/JobSpy", fetch: fetchJobSpy }]
     : []),
@@ -1887,6 +2018,94 @@ function roleSuggestions(profile: JobProfile, resumeText: string): string[] {
 
 const roleScanCache = new Map<string, { expires: number; value: ResumeRoleScan }>();
 const ROLE_SCAN_TTL = 30 * 60 * 1000;
+const LINKEDIN_ROLE_SCRIPT = path.resolve("server/linkedin_roles.py");
+const LINKEDIN_ROLE_TTL = 6 * 60 * 60 * 1000;
+const linkedInRoleCache = new Map<string, { expires: number; value: string[] }>();
+
+async function fetchLinkedInRoleTitles(
+  queries: string[],
+  location: string,
+): Promise<string[]> {
+  if (process.env.LINKEDIN_ROLE_SCRAPE === "false") return [];
+  if (!queries.length) return [];
+  const key = crypto
+    .createHash("sha1")
+    .update(`${queries.join("|")}|${location}`)
+    .digest("hex");
+  const cached = linkedInRoleCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.value;
+  if (!fs.existsSync(LINKEDIN_ROLE_SCRIPT) || !fs.existsSync(NAUKRI_PYTHON)) return [];
+
+  const { stdout } = await execFileAsync(
+    NAUKRI_PYTHON,
+    [
+      LINKEDIN_ROLE_SCRIPT,
+      "--queries",
+      ...queries.slice(0, 2),
+      "--location",
+      location || "India",
+      "--limit",
+      "24",
+    ],
+    {
+      cwd: process.cwd(),
+      timeout: 90_000,
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, HOME: process.env.HOME || process.cwd() },
+    },
+  );
+  const line = stdout
+    .split("\n")
+    .map((entry) => entry.trim())
+    .reverse()
+    .find((entry) => entry.startsWith("JSON|"));
+  if (!line) return [];
+  const parsed = JSON.parse(line.slice(5));
+  const titles = Array.isArray(parsed)
+    ? parsed.map((value) => String(value)).filter(Boolean)
+    : [];
+  linkedInRoleCache.set(key, {
+    expires: Date.now() + LINKEDIN_ROLE_TTL,
+    value: titles,
+  });
+  return titles;
+}
+
+function linkedInSearchLocation(value: string): string {
+  const input = String(value || "").trim();
+  if (
+    /\b(?:india|delhi|noida|gurgaon|gurugram|bengaluru|bangalore|hyderabad|pune|mumbai|chennai|kolkata|ahmedabad|jaipur|kochi|coimbatore|indore|chandigarh|united states|usa|new york|san francisco|seattle|austin|boston|london|uk|canada|toronto|vancouver|australia|sydney|melbourne|singapore|dubai|uae)\b/i.test(input)
+  ) {
+    return input;
+  }
+  return "India";
+}
+
+function linkedInRoleSuggestions(titles: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: string) => {
+    const role = value.trim();
+    if (!role) return;
+    const key = role.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(role);
+  };
+  for (const title of titles) {
+    const role = roleCandidate(title);
+    if (!role) continue;
+    const family = ROLE_FAMILIES.find((item) => item.test.test(role));
+    if (family) {
+      add(family.primary);
+      for (const variant of family.variants.slice(0, 2)) add(variant);
+    } else {
+      add(role);
+    }
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 
 function mergeRoleSuggestions(primary: string[], secondary: string[]): string[] {
   const out: string[] = [];
@@ -2006,6 +2225,25 @@ export async function scanResume(resumeText: string): Promise<ResumeRoleScan> {
     console.warn("[roles] OpenRouter suggestion failed:", (error as Error).message);
   }
 
+  let linkedInRoles: string[] = [];
+  try {
+    const seeds = [...new Set([...llmRoles, ...heuristicRoles])].slice(0, 2);
+    if (seeds.length) {
+      const titles = await fetchLinkedInRoleTitles(
+        seeds,
+        linkedInSearchLocation(profile.location),
+      );
+      linkedInRoles = linkedInRoleSuggestions(titles);
+      if (linkedInRoles.length) {
+        console.log(
+          `[roles] LinkedIn sampled ${titles.length} public titles · ${linkedInRoles.length} role families`,
+        );
+      }
+    }
+  } catch (error) {
+    console.warn("[roles] LinkedIn role sampling failed:", (error as Error).message);
+  }
+
   const value: ResumeRoleScan = {
     name: profile.name,
     headline: profile.headline,
@@ -2013,7 +2251,10 @@ export async function scanResume(resumeText: string): Promise<ResumeRoleScan> {
     focusLabel: profile.focusLabel,
     years: profile.years,
     seniority: profile.seniority,
-    roles: mergeRoleSuggestions(llmRoles, heuristicRoles),
+    roles: mergeRoleSuggestions(
+      llmRoles.slice(0, linkedInRoles.length ? 5 : 8),
+      [...linkedInRoles, ...heuristicRoles],
+    ),
   };
   roleScanCache.set(cacheKey, { expires: Date.now() + ROLE_SCAN_TTL, value });
   if (roleScanCache.size > 40) {
@@ -2123,7 +2364,12 @@ function seniorityEligible(job: Job, profile: JobProfile, prefs: JobPreferences)
   // Non-technical careers often use "Manager" for mid-level roles. Do not
   // apply the engineering IC seniority ladder to them.
   if (profile.focus === "general") {
-    if (wanted === "junior" && highTitle) return false;
+    if (wanted === "junior") {
+      if (highTitle) return false;
+      if (exp.min !== null && exp.min > 2) return false;
+      if (exp.max !== null && exp.max > 2) return false;
+      return true;
+    }
     if (wanted === "mid" && /principal|staff|director|head|\bvp\b|chief/.test(title)) return false;
     if (wanted === "senior" && /intern|trainee|graduate|junior/.test(title)) return false;
     if (exp.min !== null && exp.min > Math.max(8, (Number(profile.years) || 0) + 6)) return false;
@@ -2133,18 +2379,16 @@ function seniorityEligible(job: Job, profile: JobProfile, prefs: JobPreferences)
   if (wanted === "junior") {
     if (level === "mid" || level === "senior" || level === "lead") return false;
     if (highTitle) return false;
-    // A junior search is capped from the resume, not from the job board's wishlist.
-    const years = Math.max(0, Number(profile.years) || 0);
-    const minCap = Math.max(1, Math.ceil(years));
-    const maxCap = Math.min(8, Math.max(3, Math.ceil(years) + 3));
-    if (exp.min !== null && exp.min > minCap) return false;
-    if (exp.max !== null && exp.max > maxCap) return false;
+    // Junior searches are hard-capped at 0–2 years of required experience.
+    if (exp.min !== null && exp.min > 2) return false;
+    if (exp.max !== null && exp.max > 2) return false;
     if (exp.min === null && exp.max === null) {
       if (/mid[ -]?level/i.test(`${job.title} ${job.description}`)) return false;
-      // No years and no source level: keep only titles that read entry-level.
+      if (/\b(?:ii|iii|iv)\b|\b(?:engineer|developer|analyst)\s*(?:2|3|4)\b/i.test(title)) {
+        return false;
+      }
       if (
-        years < 2 &&
-        !/junior|associate|entry|graduate|fresher|intern|trainee|engineer\s*(?:i|1)\b|analyst|assistant/.test(
+        !/junior|associate|entry|graduate|fresher|intern|trainee|engineer\s*(?:i|1)\b|analyst|assistant|developer|engineer/.test(
           title,
         )
       ) {
@@ -2319,7 +2563,7 @@ export function scoreJob(
     score += 2;
   }
   const jobTitle = job.title.toLowerCase();
-  const wanted = profile.seniority;
+  const wanted = prefs.seniority === "auto" ? profile.seniority : prefs.seniority;
   if (wanted === "senior" && /senior|staff|lead|principal/.test(jobTitle)) score += 6;
   if (wanted === "lead" && /lead|staff|principal|head/.test(jobTitle)) score += 6;
   if (wanted === "mid" && /junior|intern|graduate/.test(jobTitle)) score -= 8;
@@ -2372,10 +2616,146 @@ export function scoreJob(
   };
 }
 
+const jobRankCache = new Map<
+  string,
+  { expires: number; value: Map<string, { score: number; reasons: string[] }> }
+>();
+const JOB_RANK_TTL = 30 * 60 * 1000;
+
+async function llmRankJobs(
+  resumeText: string,
+  profile: JobProfile,
+  prefs: JobPreferences,
+  jobs: MatchedJob[],
+): Promise<Map<string, { score: number; reasons: string[] }> | null> {
+  if (!hasLlm() || !jobs.length) return null;
+  const key = crypto
+    .createHash("sha1")
+    .update(
+      `${resumeText.slice(0, 20_000)}|${prefs.seniority}|${jobs.map((job) => job.id).join(",")}`,
+    )
+    .digest("hex");
+  const cached = jobRankCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.value;
+
+  const apiKey = process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY || "";
+  if (!apiKey) return null;
+  const model =
+    process.env.JOB_RERANK_MODEL ||
+    process.env.LLM_MODEL ||
+    "openai/gpt-4o-mini";
+  const base = (
+    process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1"
+  ).replace(/\/$/, "");
+  const wanted = prefs.seniority === "auto" ? profile.seniority : prefs.seniority;
+  const candidates = jobs.map((job) => ({
+    id: job.id,
+    title: job.title,
+    company: job.company,
+    location: job.location,
+    remote: job.remote,
+    source: job.source,
+    postedAt: job.postedAt,
+    heuristicScore: job.match,
+    matchedSkills: job.matchedSkills,
+    description: job.description.slice(0, 900),
+  }));
+  const prompt = [
+    "You are a strict recruiter ranking jobs for one candidate.",
+    "Score each job from 0 to 100 for fit against the resume evidence.",
+    "Rules:",
+    "- Judge only from the resume and the job fields provided.",
+    "- Do not reward skills or experience the resume does not show.",
+    "- Prefer titles and responsibilities that match the candidate's actual work.",
+    "- Respect location and remote preference.",
+    `- Target seniority is ${wanted}.`,
+    wanted === "junior"
+      ? "- Junior search: jobs requiring more than 2 years must score 20 or lower."
+      : "",
+    "- reasons must be 1–3 short, specific phrases.",
+    '- Return strict JSON only: {"rankings":[{"id":"job id","score":0,"reasons":["..."]}]}',
+    "",
+    `Candidate: ${profile.headline}; ${profile.years} years; focus=${profile.focusLabel}; location=${prefs.location || profile.location}.`,
+    `Resume evidence:\n${resumeText.slice(0, 12_000)}`,
+    "",
+    `Jobs:\n${JSON.stringify(candidates)}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const res = await fetch(`${base}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": PUBLIC_URL,
+      "X-Title": "Portfolio Studio Job Ranking",
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.1,
+      max_tokens: 1200,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You are a strict job-fit ranker. Return valid JSON only. Never invent resume evidence.",
+        },
+        { role: "user", content: prompt },
+      ],
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => "")).slice(0, 180);
+    throw new Error(`OpenRouter ${res.status}${detail ? `: ${detail}` : ""}`);
+  }
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: unknown } }>;
+  };
+  const raw = data.choices?.[0]?.message?.content;
+  const text = Array.isArray(raw)
+    ? raw
+        .map((part) =>
+          typeof part === "string"
+            ? part
+            : String((part as { text?: string })?.text || ""),
+        )
+        .join("")
+    : String(raw || "");
+  const json = text.match(/\{[\s\S]*\}/)?.[0] || text;
+  const parsed = JSON.parse(json) as {
+    rankings?: Array<{ id?: unknown; score?: unknown; reasons?: unknown }>;
+  };
+  const byId = new Map<string, { score: number; reasons: string[] }>();
+  for (const entry of parsed.rankings || []) {
+    const id = String(entry.id || "");
+    const score = Number(entry.score);
+    if (!id || !Number.isFinite(score)) continue;
+    byId.set(id, {
+      score: Math.max(0, Math.min(100, Math.round(score))),
+      reasons: Array.isArray(entry.reasons)
+        ? entry.reasons.map(String).filter(Boolean).slice(0, 3)
+        : [],
+    });
+  }
+  if (!byId.size) throw new Error("Model returned no rankings");
+  jobRankCache.set(key, { expires: Date.now() + JOB_RANK_TTL, value: byId });
+  if (jobRankCache.size > 30) {
+    const oldest = [...jobRankCache.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
+    if (oldest) jobRankCache.delete(oldest[0]);
+  }
+  return byId;
+}
+
 export async function searchJobs(
   resumeText: string,
   prefsInput: Partial<JobPreferences>,
-  options: { owner?: string; includeSeen?: boolean } = {},
+  options: {
+    owner?: string;
+    includeSeen?: boolean;
+    onSource?: (status: JobSourceStatus) => void;
+  } = {},
 ): Promise<JobSearchResult & { run: JobRun }> {
   const started = Date.now();
   const prefs: JobPreferences = {
@@ -2394,36 +2774,69 @@ export async function searchJobs(
       ? await loadSeenKeys(options.owner)
       : null;
 
-  const results = await Promise.allSettled(
+  const results = await Promise.all(
     PROVIDERS.map(async (provider) => {
-      const jobs = await provider.fetch(profile, prefs);
-      return { provider, jobs };
+      try {
+        const jobs = await provider.fetch(profile, prefs);
+        const status: JobSourceStatus = {
+          source: provider.source,
+          label: provider.label,
+          count: jobs.length,
+          ok: true,
+        };
+        options.onSource?.(status);
+        return { provider, jobs, status };
+      } catch (error) {
+        const status: JobSourceStatus = {
+          source: provider.source,
+          label: provider.label,
+          count: 0,
+          ok: false,
+          error: String((error as Error)?.message || error).slice(0, 240),
+        };
+        options.onSource?.(status);
+        return { provider, jobs: [] as Job[], status };
+      }
     }),
   );
 
   const sourceStatuses: JobSourceStatus[] = [];
   const all: Job[] = [];
-  results.forEach((result, index) => {
-    const provider = PROVIDERS[index];
-    if (result.status === "fulfilled") {
-      const jobs = result.value.jobs;
-      sourceStatuses.push({
-        source: provider.source,
-        label: provider.label,
+  for (const result of results) {
+    sourceStatuses.push(result.status);
+    all.push(...result.jobs);
+  }
+
+  // Browser search runs after all MCP/API providers have finished, so it can
+  // fill gaps without slowing down the primary sources.
+  if (process.env.LINKEDIN_ENABLED !== "false") {
+    const startedLinkedIn = Date.now();
+    try {
+      const jobs = await fetchLinkedIn(profile, prefs);
+      const status: JobSourceStatus = {
+        source: "linkedin",
+        label: "LinkedIn",
         count: jobs.length,
         ok: true,
-      });
+      };
+      sourceStatuses.push(status);
+      options.onSource?.(status);
       all.push(...jobs);
-    } else {
-      sourceStatuses.push({
-        source: provider.source,
-        label: provider.label,
+      console.log(
+        `[jobs] LinkedIn browser pass · ${jobs.length} jobs · ${Date.now() - startedLinkedIn}ms`,
+      );
+    } catch (error) {
+      const status: JobSourceStatus = {
+        source: "linkedin",
+        label: "LinkedIn",
         count: 0,
         ok: false,
-        error: String(result.reason?.message || result.reason).slice(0, 240),
-      });
+        error: String((error as Error).message || error).slice(0, 240),
+      };
+      sourceStatuses.push(status);
+      options.onSource?.(status);
     }
-  });
+  }
 
   const scanned = all.length;
   const seen = new Set<string>();
@@ -2440,6 +2853,39 @@ export async function searchJobs(
     if (b.match !== a.match) return b.match - a.match;
     return (b.postedAt || "").localeCompare(a.postedAt || "");
   });
+
+  let llmRanked = false;
+  if (scored.length) {
+    try {
+      const rankings = await llmRankJobs(
+        resumeText,
+        profile,
+        prefs,
+        scored.slice(0, 15),
+      );
+      if (rankings?.size) {
+        for (const job of scored.slice(0, 15)) {
+          const ranked = rankings.get(job.id);
+          if (!ranked) continue;
+          job.match = Math.max(
+            30,
+            Math.min(99, Math.round(job.match * 0.4 + ranked.score * 0.6)),
+          );
+          job.reasons = [
+            ...new Set([...ranked.reasons, ...job.reasons]),
+          ].slice(0, 3);
+        }
+        scored.sort((a, b) => {
+          if (b.match !== a.match) return b.match - a.match;
+          return (b.postedAt || "").localeCompare(a.postedAt || "");
+        });
+        llmRanked = true;
+        console.log(`[jobs] OpenRouter ranked top ${Math.min(15, scored.length)} roles`);
+      }
+    } catch (error) {
+      console.warn("[jobs] OpenRouter ranking failed:", (error as Error).message);
+    }
+  }
 
   const byScore = (a: MatchedJob, b: MatchedJob) => {
     if (b.match !== a.match) return b.match - a.match;
@@ -2506,6 +2952,7 @@ export async function searchJobs(
     sources: sourceStatuses,
     scanned,
     seenHidden,
+    llmRanked,
     durationMs: Date.now() - started,
     run: {
       id: "",

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { readSecretJson, writeSecretJson } from "./secrets.js";
 
 const DATA_DIR = path.resolve("data");
 const TOKEN_FILE = path.join(DATA_DIR, "lazee-oauth.json");
@@ -67,11 +68,17 @@ function pkceChallenge(verifier: string): string {
 }
 
 function readTokens(): TokenSet | null {
-  return readJson<TokenSet>(TOKEN_FILE);
+  const stored = readSecretJson<TokenSet>(TOKEN_FILE);
+  if (!stored) return null;
+  if (stored.legacy) {
+    // Migrate the old plaintext JSON token file to encrypted storage.
+    writeSecretJson(TOKEN_FILE, stored.value);
+  }
+  return stored.value;
 }
 
 function saveTokens(tokens: TokenSet) {
-  writeJson(TOKEN_FILE, tokens);
+  writeSecretJson(TOKEN_FILE, tokens);
 }
 
 export function hasLazeeConnection(): boolean {

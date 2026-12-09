@@ -14,9 +14,11 @@ Sign in: **https://portoflio2277.duckdns.org/login**
 1. **Search** a resume against live roles from Remotive, Arbeitnow, Himalayas, Remote OK,
    Jobicy, We Work Remotely, Working Nomads, Naukri, JobSpy (Indeed), Lazee.dev and optional
    free-tier providers. Target roles are required; the resume scan offers clickable
-   role suggestions without auto-filling the field.
-2. **Rank** each role by matching skills, title, location, seniority and recency. Missing
-   requirements are shown as gaps, never inserted into the resume or cover letter.
+   role suggestions (OpenRouter + public LinkedIn title sampling) without auto-filling
+   the field. LinkedIn browser search runs after the MCP/API providers.
+2. **Rank** each role by matching skills, title, location, seniority and recency, then
+   re-rank the top matches with OpenRouter. Missing requirements are shown as gaps, never
+   inserted into the resume or cover letter. Junior searches are hard-capped at 0–2 years.
 3. **Filter** by remote, location, seniority, keywords and internships only (intern,
    trainee, apprentice, graduate or fresher titles).
 4. **Prepare** a cover letter and application kit grounded in the resume. Applications are
@@ -75,6 +77,13 @@ npm run dev     # Vite on :5173, API on :3002
 | `OPENROUTER_BASE_URL` | no | Defaults to `https://openrouter.ai/api/v1` |
 | `LLM_MODEL` | no | Defaults to `openai/gpt-4o-mini` |
 | `ROLE_SUGGESTION_MODEL` | no | OpenRouter model for resume role suggestions. Defaults to `LLM_MODEL`. |
+| `JOB_RERANK_MODEL` | no | OpenRouter model for re-ranking the top job matches. Defaults to `LLM_MODEL`. |
+| `LINKEDIN_ROLE_SCRAPE` | no | Sample public LinkedIn titles for role suggestions. Default `true`. |
+| `LINKEDIN_BROWSER_ENABLED` | no | Browser-backed LinkedIn job search. Default `true`. |
+| `TOKEN_ENCRYPTION_KEY` | no | Base64 32-byte key for OAuth/TOTP encryption. Auto-generated in `data/token-key` if unset. |
+| `BACKUP_SSH_TARGET` | no | Optional rsync destination for nightly backups. |
+| `BACKUP_REMOTE` | no | Optional rclone destination for nightly backups. |
+| `BACKUP_RETENTION_DAYS` | no | Local backup retention, default `14`. |
 | `PUBLIC_URL` | no | Absolute URL used in generated links. |
 | `PORT` / `HOST` | no | Defaults to `3002` / `127.0.0.1` |
 | `DATA_DIR` | no | Defaults to `./data` |
@@ -132,6 +141,12 @@ Old `/portfolio` and `/p/<slug>` links redirect to the home page.
 | `POST` | `/api/auth/logout` | clear session |
 | `POST` | `/api/jobs/scan` | resume → suggested target roles (no search) |
 | `POST` | `/api/jobs/search` | resume + preferences → ranked matches |
+| `POST` | `/api/jobs/search/stream` | SSE search with live source progress |
+| `GET` | `/api/applications/export.csv` | download all applications as CSV |
+| `GET` | `/api/auth/2fa/status` | current user 2FA status |
+| `POST` | `/api/auth/2fa/setup` | start TOTP setup |
+| `POST` | `/api/auth/2fa/enable` | enable TOTP with a code |
+| `POST` | `/api/auth/2fa/disable` | disable TOTP with a code |
 | `POST` | `/api/jobs/cover` | cover letter and application kit |
 | `POST` | `/api/applications/auto` | prepare kits for top matches (does not submit) |
 | `GET` | `/api/applications` | application tracker |
@@ -187,6 +202,9 @@ sudo systemctl restart portfolio
 
 Logs: `journalctl -u portfolio -f`.
 
+Nightly backups run from `deploy/portfolio-backup.timer` at **02:30** and keep 14 days
+locally. Set `BACKUP_SSH_TARGET` or `BACKUP_REMOTE` for an offsite copy.
+
 Storage lives in `data/` (mode 700/600): users, job runs, applications, alerts and outbox
 workbooks. Back up that directory. Never commit `.env` or `data/`.
 
@@ -227,6 +245,10 @@ GitHub pushes require a PAT or SSH key with write access to the repository.
   POSTing `{ "token": "…" }` to `/api/outreach/reply` with `x-webhook-secret`. Set
   `OUTREACH_WEBHOOK_SECRET` to enable the webhook.
 - Naukri scraping depends on the self-hosted MCP scraper and can break if Naukri changes.
+- Applications are retained for 1 year; job runs for 90 days. Use the Applications CSV
+  export for a permanent copy.
+- Lazee OAuth tokens and TOTP secrets are encrypted at rest with AES-256-GCM.
+- Two-factor authentication is optional per account and available from Users → Account security.
 - The weekly API health report checks the configured job providers, MCP services, LLM,
   Naukri scraper and email transport. It emails working/failing/disabled counts with the
   reason for every failure. Disabled providers are not counted as failures.

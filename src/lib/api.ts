@@ -13,6 +13,7 @@ import type {
   JobApplication,
   JobPreferences,
   JobSearchResult,
+  JobSourceStatus,
   ResumeRoleScan,
 } from "../shared/jobs";
 
@@ -50,7 +51,13 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export type UserRole = "superadmin" | "user";
 
-export type AuthUser = { id: string; username: string; email?: string; role: UserRole };
+export type AuthUser = {
+  id: string;
+  username: string;
+  email?: string;
+  role: UserRole;
+  twoFactorEnabled?: boolean;
+};
 
 export type AdminUser = {
   id: string;
@@ -60,6 +67,7 @@ export type AdminUser = {
   active: boolean;
   createdAt: string;
   lastLoginAt?: string;
+  twoFactorEnabled?: boolean;
 };
 
 export async function fetchMe(): Promise<AuthUser> {
@@ -67,13 +75,47 @@ export async function fetchMe(): Promise<AuthUser> {
   return data.user;
 }
 
-export async function login(username: string, password: string): Promise<AuthUser> {
-  const data = await request<{ user: AuthUser }>("/api/auth/login", {
+export type LoginResult = {
+  user?: AuthUser;
+  twoFactorRequired?: boolean;
+};
+
+export async function login(
+  username: string,
+  password: string,
+  code?: string,
+): Promise<LoginResult> {
+  return request<LoginResult>("/api/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, code }),
   });
-  return data.user;
+}
+
+export async function fetchTwoFactorStatus(): Promise<{ enabled: boolean }> {
+  return request<{ enabled: boolean }>("/api/auth/2fa/status");
+}
+
+export async function setupTwoFactor(): Promise<{ secret: string; otpauth: string }> {
+  return request<{ secret: string; otpauth: string }>("/api/auth/2fa/setup", {
+    method: "POST",
+  });
+}
+
+export async function enableTwoFactor(code: string): Promise<void> {
+  await request<{ ok: boolean }>("/api/auth/2fa/enable", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+}
+
+export async function disableTwoFactor(code: string): Promise<void> {
+  await request<{ ok: boolean }>("/api/auth/2fa/disable", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
 }
 
 export async function registerAccount(
@@ -230,6 +272,7 @@ export async function searchJobs(input: {
   resumeText?: string;
   preferences: JobPreferences;
   includeSeen?: boolean;
+  onSource?: (source: JobSourceStatus) => void;
 }): Promise<JobSearchResult> {
   const form = new FormData();
   if (input.file) form.append("resume", input.file);
@@ -241,11 +284,50 @@ export async function searchJobs(input: {
   form.append("seniority", input.preferences.seniority);
   form.append("keywords", input.preferences.keywords);
   form.append("includeSeen", String(input.includeSeen === true));
-  const data = await request<{ result: JobSearchResult }>("/api/jobs/search", {
+
+  const headers = new Headers();
+  const key = getStudioKey();
+  if (key) headers.set("x-studio-key", key);
+  const res = await fetch("/api/jobs/search/stream", {
     method: "POST",
+    headers,
     body: form,
   });
-  return data.result;
+  if (res.status === 401 && typeof window !== "undefined") {
+    window.location.assign("/login");
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error((data as any).error || `Search failed (${res.status})`);
+  }
+  if (!res.body) throw new Error("Search stream is not available.");
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result: JobSearchResult | null = null;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let split = buffer.indexOf("\n\n");
+    while (split >= 0) {
+      const event = buffer.slice(0, split);
+      buffer = buffer.slice(split + 2);
+      const dataLine = event
+        .split("\n")
+        .find((line) => line.startsWith("data: "));
+      if (dataLine) {
+        const payload = JSON.parse(dataLine.slice(6));
+        if (payload.type === "source") input.onSource?.(payload.source);
+        else if (payload.type === "result") result = payload.result;
+        else if (payload.type === "error") throw new Error(payload.error);
+      }
+      split = buffer.indexOf("\n\n");
+    }
+  }
+  if (!result) throw new Error("Search ended without a result. Try again.");
+  return result;
 }
 
 export async function prepareApplication(

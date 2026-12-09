@@ -11,8 +11,8 @@ import { primaryUsername } from "./auth.js";
 const DATA_DIR = path.resolve(process.env.DATA_DIR || "data");
 const RUNS_FILE = path.join(DATA_DIR, "jobRuns.json");
 const APPS_FILE = path.join(DATA_DIR, "applications.json");
-const RUN_TTL = 7 * 24 * 60 * 60 * 1000;
-const APP_TTL = 30 * 24 * 60 * 60 * 1000;
+const RUN_TTL = 90 * 24 * 60 * 60 * 1000;
+const APP_TTL = 365 * 24 * 60 * 60 * 1000;
 let chain: Promise<void> = Promise.resolve();
 
 async function readArray<T>(file: string, ttl: number): Promise<T[]> {

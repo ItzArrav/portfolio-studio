@@ -1,0 +1,13 @@
+[Unit]
+Description=Portfolio Studio nightly backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/opt/portfolio-studio/.env
+ExecStart=/bin/bash /opt/portfolio-studio/deploy/backup.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

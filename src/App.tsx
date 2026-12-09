@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Link, Navigate, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ArrowLeft, Sparkles } from "lucide-react";
 import { fetchMe } from "./lib/api";
 import JobsPage from "./pages/JobsPage";
@@ -41,6 +41,24 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function PageTitle() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const titles: Record<string, string> = {
+      "/": "Portfolio Jobs — resume-grounded job search",
+      "/login": "Sign in · Portfolio Jobs",
+      "/studio": "Job search · Portfolio Jobs",
+      "/studio/jobs": "Job search · Portfolio Jobs",
+      "/studio/resume": "Resume builder · Portfolio Jobs",
+      "/studio/workspace": "Workspace · Portfolio Jobs",
+      "/studio/analytics": "Analytics · Portfolio Jobs",
+      "/studio/users": "Users · Portfolio Jobs",
+    };
+    document.title = titles[pathname] || "Portfolio Jobs";
+  }, [pathname]);
+  return null;
+}
+
 function NotFound({ message }: { message: string }) {
   return (
     <div className="not-found" data-theme="ember">
@@ -69,7 +87,9 @@ function NotFound({ message }: { message: string }) {
 
 export default function App() {
   return (
-    <Routes>
+    <>
+      <PageTitle />
+      <Routes>
       <Route path="/" element={<LandingPage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route
@@ -128,6 +148,7 @@ export default function App() {
         path="*"
         element={<NotFound message="The link may be wrong, or the page may have moved." />}
       />
-    </Routes>
+      </Routes>
+    </>
   );
 }

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { Request, Response } from "express";
+import { decryptJson, encryptJson } from "./secrets.js";
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || "data");
 const USERS_FILE = path.join(DATA_DIR, "users.json");
@@ -21,6 +22,8 @@ type StoredUser = {
   active: boolean;
   createdAt: string;
   lastLoginAt?: string;
+  totpSecret?: string;
+  totpEnabled?: boolean;
 };
 
 export type SessionUser = {
@@ -38,6 +41,7 @@ export type PublicUser = {
   active: boolean;
   createdAt: string;
   lastLoginAt?: string;
+  twoFactorEnabled?: boolean;
 };
 
 let users: StoredUser[] = [];
@@ -58,6 +62,158 @@ function verifyPassword(user: StoredUser, password: string): boolean {
   );
 }
 
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function base32Encode(buffer: Buffer): string {
+  let bits = 0;
+  let value = 0;
+  let output = "";
+  for (const byte of buffer) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return output;
+}
+
+function base32Decode(value: string): Buffer {
+  const clean = value.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0;
+  let current = 0;
+  const bytes: number[] = [];
+  for (const char of clean) {
+    const index = BASE32_ALPHABET.indexOf(char);
+    if (index < 0) continue;
+    current = (current << 5) | index;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((current >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+function totpAt(secret: string, counter: number): string {
+  const key = base32Decode(secret);
+  const buffer = Buffer.alloc(8);
+  buffer.writeBigUInt64BE(BigInt(counter));
+  const digest = crypto.createHmac("sha1", key).update(buffer).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary =
+    ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff);
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+
+function verifyTotp(secret: string, code: string): boolean {
+  if (!secret || !/^\d{6}$/.test(code.trim())) return false;
+  const counter = Math.floor(Date.now() / 30_000);
+  for (let offset = -1; offset <= 1; offset += 1) {
+    const expected = Buffer.from(totpAt(secret, counter + offset));
+    const candidate = Buffer.from(code.trim());
+    if (
+      expected.length === candidate.length &&
+      crypto.timingSafeEqual(expected, candidate)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findStoredUser(id: string): StoredUser | undefined {
+  return users.find((entry) => entry.id === id);
+}
+
+function encodeTotpSecret(secret: string): string {
+  return `enc:${encryptJson(secret)}`;
+}
+
+function decodeTotpSecret(value: string | undefined): string {
+  if (!value) return "";
+  if (!value.startsWith("enc:")) return value;
+  try {
+    return String(decryptJson(value.slice(4)));
+  } catch {
+    return "";
+  }
+}
+
+export async function markLogin(user: StoredUser): Promise<void> {
+  user.lastLoginAt = new Date().toISOString();
+  await persistUsers();
+}
+
+export function twoFactorStatus(userId: string): { enabled: boolean } | null {
+  const user = findStoredUser(userId);
+  if (!user) return null;
+  return { enabled: Boolean(user.totpEnabled) };
+}
+
+export async function setupTwoFactor(
+  userId: string,
+): Promise<{ secret: string; otpauth: string } | { error: string }> {
+  const user = findStoredUser(userId);
+  if (!user) return { error: "User not found." };
+  if (user.totpEnabled) return { error: "Two-factor authentication is already enabled." };
+  const secret = base32Encode(crypto.randomBytes(20));
+  user.totpSecret = encodeTotpSecret(secret);
+  user.totpEnabled = false;
+  await persistUsers();
+  const issuer = encodeURIComponent("Portfolio Jobs");
+  const account = encodeURIComponent(user.username);
+  return {
+    secret,
+    otpauth: `otpauth://totp/${issuer}:${account}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`,
+  };
+}
+
+export async function enableTwoFactor(
+  userId: string,
+  code: string,
+): Promise<{ error?: string }> {
+  const user = findStoredUser(userId);
+  if (!user) return { error: "User not found." };
+  if (!user.totpSecret) return { error: "Start two-factor setup first." };
+  if (!verifyTotp(decodeTotpSecret(user.totpSecret), code)) {
+    return { error: "That authenticator code is wrong." };
+  }
+  user.totpEnabled = true;
+  await persistUsers();
+  return {};
+}
+
+export async function disableTwoFactor(
+  userId: string,
+  code: string,
+): Promise<{ error?: string }> {
+  const user = findStoredUser(userId);
+  if (!user) return { error: "User not found." };
+  if (!user.totpEnabled) return {};
+  if (!user.totpSecret || !verifyTotp(decodeTotpSecret(user.totpSecret), code)) {
+    return { error: "That authenticator code is wrong." };
+  }
+  delete user.totpSecret;
+  user.totpEnabled = false;
+  await persistUsers();
+  return {};
+}
+
+export function verifyUserTwoFactor(user: StoredUser, code: string): boolean {
+  return Boolean(
+    user.totpEnabled &&
+      user.totpSecret &&
+      verifyTotp(decodeTotpSecret(user.totpSecret), code),
+  );
+}
+
 function publicUser(user: StoredUser): PublicUser {
   return {
     id: user.id,
@@ -67,6 +223,7 @@ function publicUser(user: StoredUser): PublicUser {
     active: user.active,
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,
+    twoFactorEnabled: Boolean(user.totpEnabled),
   };
 }
 
@@ -227,7 +384,10 @@ export function sessionUser(req: Request): SessionUser | null {
   return parseToken(readCookie(req, COOKIE_NAME));
 }
 
-export function authenticate(identifier: string, password: string): StoredUser | null {
+export async function authenticate(
+  identifier: string,
+  password: string,
+): Promise<StoredUser | null> {
   if (!ready) return null;
   const value = identifier.trim().toLowerCase();
   const user = users.find(
@@ -237,8 +397,6 @@ export function authenticate(identifier: string, password: string): StoredUser |
   );
   if (!user || !user.active) return null;
   if (!verifyPassword(user, password)) return null;
-  user.lastLoginAt = new Date().toISOString();
-  void persistUsers();
   return user;
 }
 
@@ -269,6 +427,7 @@ export async function register(
     role: "user",
     active: true,
     createdAt: new Date().toISOString(),
+    lastLoginAt: new Date().toISOString(),
   };
   users.push(user);
   await persistUsers();

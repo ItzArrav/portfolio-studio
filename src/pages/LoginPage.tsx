@@ -12,6 +12,8 @@ export default function LoginPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [code, setCode] = useState("");
+  const [needsCode, setNeedsCode] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const navigate = useNavigate();
@@ -24,6 +26,8 @@ export default function LoginPage() {
     setMode(nextMode);
     setError("");
     setConfirm("");
+    setCode("");
+    setNeedsCode(false);
   }
 
   async function submit(event: FormEvent) {
@@ -47,7 +51,13 @@ export default function LoginPage() {
       if (mode === "register") {
         await registerAccount(username, password);
       } else {
-        await login(username, password);
+        const result = await login(username, password, code);
+        if (result.twoFactorRequired) {
+          setNeedsCode(true);
+          setError("Enter the 6-digit code from your authenticator app.");
+          setBusy(false);
+          return;
+        }
       }
       navigate(next, { replace: true });
     } catch (err) {
@@ -104,6 +114,25 @@ export default function LoginPage() {
               />
             </div>
           </label>
+          {needsCode && mode === "login" && (
+            <label className="auth-field">
+              <span>Authenticator code</span>
+              <div>
+                <Lock size={15} />
+                <input
+                  value={code}
+                  onChange={(event) =>
+                    setCode(event.target.value.replace(/\D/g, "").slice(0, 6))
+                  }
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  placeholder="123456"
+                  required
+                />
+              </div>
+            </label>
+          )}
           {mode === "register" && (
             <label className="auth-field">
               <span>Confirm password</span>
