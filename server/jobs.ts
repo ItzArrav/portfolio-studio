@@ -2428,7 +2428,9 @@ const REGION_PATTERNS: Record<string, RegExp> = {
 
 function parseExperienceText(text: string): { min: number | null; max: number | null } {
   const value = String(text || "").toLowerCase();
-  if (/fresher|entry[ -]level/.test(value)) return { min: 0, max: 1 };
+  if (/fresher|entry[ -]?level|recent grad|new grad|graduate/.test(value)) {
+    return { min: 0, max: 1 };
+  }
   const range = value.match(/(\d+)\s*(?:-|–|to)\s*(\d+)\s*(?:\+)?\s*(?:yrs?|years?)/i);
   if (range) return { min: Number(range[1]), max: Number(range[2]) };
   const plus = value.match(/(\d+)\s*\+\s*(?:yrs?|years?)/i);
@@ -2487,7 +2489,16 @@ function seniorityEligible(job: Job, profile: JobProfile, prefs: JobPreferences)
       if (highTitle) return false;
       if (exp.min !== null && exp.min > 2) return false;
       if (exp.max !== null && exp.max > 2) return false;
-      if (exp.min !== null && exp.max === null && exp.min >= 2) return false;
+      if (exp.max === null && exp.min !== null && exp.min >= 2) return false;
+      if (exp.min === null && exp.max === null) {
+        if (
+          !/junior|entry[ -]?level|graduate|fresher|intern|trainee|engineer\s*(?:i|1)\b|0\s*[-–to]\s*2\s*(?:years?|yrs?)/i.test(
+            `${job.title} ${job.description}`,
+          )
+        ) {
+          return false;
+        }
+      }
       return true;
     }
     if (wanted === "mid" && /principal|staff|director|head|\bvp\b|chief/.test(title)) return false;
@@ -2502,16 +2513,16 @@ function seniorityEligible(job: Job, profile: JobProfile, prefs: JobPreferences)
     // Junior searches are hard-capped at 0–2 years of required experience.
     if (exp.min !== null && exp.min > 2) return false;
     if (exp.max !== null && exp.max > 2) return false;
-    // "2+ years" is open-ended and can mean well above 2 years.
-    if (exp.min !== null && exp.max === null && exp.min >= 2) return false;
+    // Any open-ended range ("1+", "2+") can exceed 2 years.
+    if (exp.max === null && exp.min !== null && exp.min >= 2) return false;
     if (exp.min === null && exp.max === null) {
       if (/mid[ -]?level/i.test(`${job.title} ${job.description}`)) return false;
       if (/\b(?:ii|iii|iv)\b|\b(?:engineer|developer|analyst)\s*(?:2|3|4)\b/i.test(title)) {
         return false;
       }
       if (
-        !/junior|associate|entry|graduate|fresher|intern|trainee|engineer\s*(?:i|1)\b|analyst|assistant|developer|engineer/.test(
-          title,
+        !/junior|entry[ -]?level|graduate|fresher|intern|trainee|engineer\s*(?:i|1)\b|0\s*[-–to]\s*2\s*(?:years?|yrs?)/i.test(
+          `${job.title} ${job.description}`,
         )
       ) {
         return false;

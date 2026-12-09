@@ -18,7 +18,8 @@ Sign in: **https://portoflio2277.duckdns.org/login**
    the field. LinkedIn browser search runs after the MCP/API providers.
 2. **Rank** each role by matching skills, title, location, seniority and recency, then
    re-rank the top matches with OpenRouter. Missing requirements are shown as gaps, never
-   inserted into the resume or cover letter. Junior searches are hard-capped at 0–2 years.
+   inserted into the resume or cover letter. Junior searches accept 0–2 year ranges and
+   1+ roles, but reject 2+ and unknown experience unless the title is explicitly entry-level.
 3. **Filter** by remote, location, seniority, keywords and internships only (intern,
    trainee, apprentice, graduate or fresher titles).
 4. **Prepare** a cover letter and application kit grounded in the resume. Applications are

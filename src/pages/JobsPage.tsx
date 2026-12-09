@@ -1187,7 +1187,8 @@ export default function JobsPage() {
                           </select>
                           {prefs.seniority === "junior" && (
                             <small className="job-field-hint">
-                              Only roles requiring 0–2 years are shown.
+                              0–2 year target: 1+ is allowed, 2+ and unknown experience are
+                              hidden.
                             </small>
                           )}
                         </label>
@@ -1512,10 +1513,10 @@ export default function JobsPage() {
                       .
                     </strong>
                     <p>
-                      Junior shows only roles requiring <b>0–2 years</b>. It hides mid-level,
-                      senior, lead and architect roles, and rejects postings asking for more
-                      than 2 years. Switch to <b>Auto</b> or <b>Mid-level</b> for a wider
-                      shortlist.
+                      Junior accepts <b>0–2 year</b> ranges and <b>1+</b> roles, but rejects{" "}
+                      <b>2+</b>, mid-level, senior, lead and architect roles. Unknown experience
+                      is hidden unless the title is explicitly entry-level. Switch to{" "}
+                      <b>Auto</b> or <b>Mid-level</b> for a wider shortlist.
                     </p>
                   </div>
                 </div>
