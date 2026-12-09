@@ -189,6 +189,30 @@ Logs: `journalctl -u portfolio -f`.
 Storage lives in `data/` (mode 700/600): users, job runs, applications, alerts and outbox
 workbooks. Back up that directory. Never commit `.env` or `data/`.
 
+## Backup & migrate
+
+A safe source backup excludes `data/`, `.env`, dependencies, builds and caches:
+
+```bash
+cd /opt/portfolio-studio
+git bundle create /root/backups/portfolio-studio.bundle --all
+tar --exclude='./data' --exclude='./.env' --exclude='./node_modules' \
+  --exclude='./dist' --exclude='./dist-server' --exclude='./.cache' \
+  -czf /root/backups/portfolio-studio-src.tar.gz .
+```
+
+A private migration archive must include `data/` and `.env`; keep it mode `600` and never
+upload it to GitHub:
+
+```bash
+tar -czf /root/backups/portfolio-studio-private.tar.gz data .env
+chmod 600 /root/backups/portfolio-studio-private.tar.gz
+```
+
+To restore on a new VPS: clone the repo, extract the private archive into the app directory,
+run `npm install`, `npm run build`, install `deploy/portfolio.service`, and configure Nginx.
+GitHub pushes require a PAT or SSH key with write access to the repository.
+
 ## Notes
 
 - Job alerts need SMTP or Resend for delivery. Without either, the Excel sheet is saved to
