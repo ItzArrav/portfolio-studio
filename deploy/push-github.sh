@@ -12,9 +12,12 @@ unset GIT_ASKPASS VSCODE_GIT_ASKPASS_NODE VSCODE_GIT_ASKPASS_MAIN
 unset VSCODE_GIT_ASKPASS_EXTRA_ARGS VSCODE_GIT_IPC_HANDLE
 
 REMOTE=$(git remote get-url origin)
+
+# SSH remote: the deploy key must already be added to GitHub.
 if [[ "$REMOTE" != https://github.com/* ]]; then
-  echo "origin is not an HTTPS GitHub remote: $REMOTE" >&2
-  exit 1
+  GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
+  echo "Pushed to GitHub over SSH."
+  exit 0
 fi
 
 TOKEN="${GITHUB_TOKEN:-}"
