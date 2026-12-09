@@ -395,23 +395,29 @@ async def scrape_one(page, role, location, days):
         )
         return []
 
-    await page.wait_for_timeout(5000)
-
     print(
         f"PAGE_TITLE|{clean(await page.title())}",
         flush=True,
     )
 
-    cards = await find_job_cards(page)
-
-    if cards is None:
-        try:
-            await page.mouse.wheel(0, 1800)
-            await page.wait_for_timeout(2500)
-        except Exception:
-            pass
-
+    # Naukri hydrates the results grid client-side and can take 10s+.
+    # Poll for job cards instead of relying on a fixed delay.
+    cards = None
+    waited = 0
+    while waited < 30_000:
         cards = await find_job_cards(page)
+
+        if cards is not None:
+            break
+
+        if waited == 6_000:
+            try:
+                await page.mouse.wheel(0, 1800)
+            except Exception:
+                pass
+
+        await page.wait_for_timeout(2_000)
+        waited += 2_000
 
     if cards is None:
         print(
@@ -533,6 +539,7 @@ async def run(args):
 
         browser = await playwright.chromium.launch(
             headless=False,
+            args=["--disable-blink-features=AutomationControlled"],
         )
 
         context = await browser.new_context(

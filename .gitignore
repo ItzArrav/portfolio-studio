@@ -9,3 +9,12 @@ test-results/
 mcp/naukri/.venv/
 mcp/naukri/naukri/
 mcp/naukri/__pycache__/
+
+# runtime caches (service user HOME is the app dir)
+.cache/
+.config/
+.local/
+.npm/
+dist-server/
+mcp/jobspy/.venv/
+mcp/brightdata/.venv/

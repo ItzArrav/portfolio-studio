@@ -1,6 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { JobApplication, JobRun, ApplicationStatus } from "../src/shared/jobs.js";
+import type {
+  JobApplication,
+  JobRun,
+  ApplicationStatus,
+  ApplicationOutreach,
+} from "../src/shared/jobs.js";
 import { primaryUsername } from "./auth.js";
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || "data");
@@ -46,6 +51,13 @@ export async function getRun(id: string, owner?: string): Promise<JobRun | undef
   return !owner || (run.owner || primaryUsername()) === owner ? run : undefined;
 }
 
+export async function listRuns(owner?: string): Promise<JobRun[]> {
+  const runs = await readArray<JobRun>(RUNS_FILE, RUN_TTL);
+  return runs
+    .filter((run) => !owner || (run.owner || primaryUsername()) === owner)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
 export async function listApplications(owner?: string): Promise<JobApplication[]> {
   const apps = await readArray<JobApplication>(APPS_FILE, APP_TTL);
   return apps
@@ -64,6 +76,46 @@ export async function saveApplication(app: JobApplication): Promise<void> {
   await writeArray(APPS_FILE, apps.slice(0, 200));
 }
 
+/**
+ * Record an open for a tracked outreach email. Tokens are random and scoped
+ * to a single outreach entry, so the public pixel endpoint can update the
+ * matching record without exposing the application or owner.
+ */
+export async function markOutreachOpened(token: string): Promise<boolean> {
+  if (!token) return false;
+  const apps = await readArray<JobApplication>(APPS_FILE, APP_TTL);
+  const now = new Date().toISOString();
+  let found = false;
+  for (const app of apps) {
+    for (const item of app.outreach || []) {
+      if (item.token !== token) continue;
+      item.openedAt = item.openedAt || now;
+      item.openCount = (item.openCount || 0) + 1;
+      app.updatedAt = now;
+      found = true;
+    }
+  }
+  if (found) await writeArray(APPS_FILE, apps);
+  return found;
+}
+
+export async function markOutreachReplied(token: string): Promise<boolean> {
+  if (!token) return false;
+  const apps = await readArray<JobApplication>(APPS_FILE, APP_TTL);
+  const now = new Date().toISOString();
+  let found = false;
+  for (const app of apps) {
+    for (const item of app.outreach || []) {
+      if (item.token !== token) continue;
+      if (!item.repliedAt) item.repliedAt = now;
+      app.updatedAt = now;
+      found = true;
+    }
+  }
+  if (found) await writeArray(APPS_FILE, apps);
+  return found;
+}
+
 export async function getApplication(
   id: string,
   owner?: string,
@@ -76,7 +128,11 @@ export async function getApplication(
 
 export async function updateApplication(
   id: string,
-  patch: { status?: ApplicationStatus; coverLetter?: string },
+  patch: {
+    status?: ApplicationStatus;
+    coverLetter?: string;
+    outreach?: ApplicationOutreach[];
+  },
   owner?: string,
 ): Promise<JobApplication | undefined> {
   const apps = await readArray<JobApplication>(APPS_FILE, APP_TTL);
@@ -88,10 +144,18 @@ export async function updateApplication(
   const app = apps[index];
   if (patch.status) {
     app.status = patch.status;
-    if (patch.status === "applied" && !app.appliedAt) app.appliedAt = new Date().toISOString();
+    if (
+      ["applied", "interview", "offer"].includes(patch.status) &&
+      !app.appliedAt
+    ) {
+      app.appliedAt = new Date().toISOString();
+    }
   }
   if (typeof patch.coverLetter === "string") {
     app.coverLetter = patch.coverLetter.slice(0, 8000);
+  }
+  if (Array.isArray(patch.outreach)) {
+    app.outreach = patch.outreach.slice(-50);
   }
   app.updatedAt = new Date().toISOString();
   await writeArray(APPS_FILE, apps);

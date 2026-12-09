@@ -3,16 +3,17 @@
 # Usage: sudo bash deploy/setup-domain.sh [domain]
 #
 # Assumes:
-#   - the app lives at /home/ubuntu/portfolio and `.env` is filled in
+#   - the app lives at /opt/portfolio-studio and `.env` is filled in
 #   - nginx is installed and already serving other sites
 #   - the DuckDNS record (or subdomain) resolves to this host
 #   - ports 80/443 are reachable from the internet
 set -euo pipefail
 
-DOMAIN="${1:-portfolio.myadbloc.duckdns.org}"
-APP_DIR="/home/ubuntu/portfolio"
-NODE_BIN="$(find /home/ubuntu/.nvm/versions/node -maxdepth 3 -name node -type f | sort -V | tail -1)"
-NPM_BIN="$(dirname "${NODE_BIN}")/npm"
+DOMAIN="${1:-portoflio2277.duckdns.org}"
+APP_DIR="/opt/portfolio-studio"
+APP_USER="portfolio"
+NODE_BIN="/usr/bin/node"
+NPM_BIN="/usr/bin/npm"
 WEBROOT="/var/www/certbot"
 AVAILABLE="/etc/nginx/sites-available/${DOMAIN}"
 ENABLED="/etc/nginx/sites-enabled/${DOMAIN}"
@@ -24,7 +25,7 @@ fi
 
 echo "==> Building the frontend"
 cd "${APP_DIR}"
-sudo -u ubuntu -H env PATH="$(dirname "${NODE_BIN}"):/usr/local/bin:/usr/bin:/bin" "${NPM_BIN}" run build
+sudo -u "${APP_USER}" -H env PATH="$(dirname "${NODE_BIN}"):/usr/local/bin:/usr/bin:/bin" "${NPM_BIN}" run build
 
 echo "==> Installing systemd unit"
 install -m 644 deploy/portfolio.service /etc/systemd/system/portfolio.service
@@ -75,7 +76,7 @@ else
 fi
 
 echo "==> Installing TLS vhost"
-sed "s/portfolio\.myadbloc\.duckdns\.org/${DOMAIN}/g" \
+sed "s/portoflio2277\.duckdns\.org/${DOMAIN}/g" \
   deploy/nginx-portfolio.conf > "${AVAILABLE}"
 ln -sf "${AVAILABLE}" "${ENABLED}"
 nginx -t

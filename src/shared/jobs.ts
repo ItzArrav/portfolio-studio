@@ -9,11 +9,12 @@ export type JobSourceName =
   | "jsearch"
   | "serpapi"
   | "naukri"
-  | "jooble"
+  | "linkedin"
+  | "jobspy"
+  | "lazee"
   | "careerjet"
   | "indeed"
   | "theirstack"
-  | "mantiks"
   | "hirebase";
 
 export type Job = {
@@ -62,6 +63,17 @@ export type JobProfile = {
   summary: string;
 };
 
+/** Resume-derived role suggestions. The user decides whether to add them. */
+export type ResumeRoleScan = {
+  name: string;
+  headline: string;
+  location: string;
+  focusLabel: string;
+  years: number;
+  seniority: JobProfile["seniority"];
+  roles: string[];
+};
+
 export type JobPreferences = {
   roles: string;
   location: string;
@@ -88,6 +100,7 @@ export type JobSearchResult = {
   sources: JobSourceStatus[];
   scanned: number;
   durationMs: number;
+  seenHidden?: number;
 };
 
 export type ApplicationStatus =
@@ -105,6 +118,24 @@ export const APPLICATION_STATUSES: ApplicationStatus[] = [
   "offer",
 ];
 
+export type OutreachStatus = "sent" | "failed";
+
+export type ApplicationOutreach = {
+  id: string;
+  to: string;
+  from?: string;
+  subject: string;
+  body: string;
+  channel: "smtp" | "resend";
+  status: OutreachStatus;
+  error?: string;
+  sentAt: string;
+  token?: string;
+  openedAt?: string;
+  openCount?: number;
+  repliedAt?: string;
+};
+
 export type JobApplication = {
   id: string;
   runId: string;
@@ -118,6 +149,7 @@ export type JobApplication = {
   createdAt: string;
   updatedAt: string;
   appliedAt?: string;
+  outreach?: ApplicationOutreach[];
 };
 
 export type JobRun = {

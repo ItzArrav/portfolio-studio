@@ -391,11 +391,15 @@ export async function deleteUserByAdmin(
   return {};
 }
 
+// Only mark cookies Secure when the public URL is served over HTTPS.
+// Behind a plain-HTTP reverse proxy a Secure cookie would be dropped by the browser.
+const SECURE_COOKIES = /^https:\/\//i.test(process.env.PUBLIC_URL || "");
+
 export function setSessionCookie(res: Response, user: StoredUser): void {
   res.cookie(COOKIE_NAME, tokenFor(user), {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: SECURE_COOKIES,
     maxAge: SESSION_MS,
     path: "/",
   });
@@ -405,7 +409,7 @@ export function clearSessionCookie(res: Response): void {
   res.clearCookie(COOKIE_NAME, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: SECURE_COOKIES,
     path: "/",
   });
 }

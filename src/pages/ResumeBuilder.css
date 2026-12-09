@@ -70,10 +70,31 @@
 
 .resume-builder .resume-back-links {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  justify-content: space-between;
   align-items: center;
-  gap: 18px;
+  gap: 12px;
+  width: 100%;
   margin-top: 28px;
+}
+
+.resume-builder .resume-back-links .cv-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pro-muted);
+  text-decoration: none;
+  border-bottom: 1px solid var(--pro-line);
+  padding-bottom: 3px;
+}
+
+.resume-builder .resume-back-links .cv-back:hover {
+  color: var(--pro-accent);
+  border-color: #f1c9ba;
 }
 
 .resume-builder .resume-result {
@@ -130,33 +151,32 @@
 }
 
 .resume-builder .resume-sheet-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 28px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid #e3ded5;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #cfcac1;
 }
 
 .resume-builder .resume-sheet-head h2 {
-  font-family: var(--font-display);
-  font-size: clamp(30px, 3vw, 42px);
-  letter-spacing: -.035em;
-  line-height: 1;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: clamp(26px, 2.4vw, 32px);
+  font-weight: 700;
+  letter-spacing: -.01em;
+  line-height: 1.1;
   margin: 0;
+  color: #111;
 }
 
 .resume-builder .resume-sheet-headline {
-  margin-top: 8px;
-  font-size: 14px;
-  font-weight: 700;
-  color: #d84b27;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #2f2c27;
 }
 
 .resume-builder .resume-sheet-contact {
-  margin-top: 7px;
-  color: #6c665c;
-  font-size: 11px;
-  line-height: 1.6;
+  margin-top: 6px;
+  color: #4e4a43;
+  font-size: 10.5px;
+  line-height: 1.5;
   word-break: break-word;
 }
 
@@ -187,14 +207,14 @@
 }
 
 .resume-builder .resume-sheet-section h3 {
-  border-bottom: 1px solid #e3ded5;
-  padding-bottom: 6px;
-  margin-bottom: 12px;
-  color: #8a8478;
-  font-family: var(--font-sans);
+  border-bottom: 1px solid #b9b3a8;
+  padding-bottom: 4px;
+  margin-bottom: 10px;
+  color: #111;
+  font-family: Arial, Helvetica, sans-serif;
   font-size: 10px;
-  font-weight: 800;
-  letter-spacing: .16em;
+  font-weight: 700;
+  letter-spacing: .14em;
   text-transform: uppercase;
 }
 
@@ -240,23 +260,23 @@
 }
 
 .resume-builder .resume-sheet-role-head strong {
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.35;
-  color: #191713;
+  color: #111;
 }
 
 .resume-builder .resume-sheet-role-head span {
   font-size: 11px;
-  color: #6c665c;
+  color: #4e4a43;
 }
 
 .resume-builder .resume-sheet-role-head em {
   flex: 0 0 auto;
   max-width: 46%;
   text-align: right;
-  font-size: 10px;
+  font-size: 10.5px;
   font-style: normal;
-  color: #8a8478;
+  color: #55504a;
   line-height: 1.45;
 }
 
@@ -272,6 +292,36 @@
   font-size: 11.5px;
   line-height: 1.65;
   margin: 3px 0;
+}
+
+.resume-builder .resume-sheet-skill-line {
+  font-size: 12px;
+  line-height: 1.65;
+  color: #2f2c27;
+}
+
+.resume-builder .resume-sheet-tech {
+  font-size: 10.5px;
+  font-style: normal;
+  color: #55504a;
+}
+
+.resume-builder .resume-sheet-tech b {
+  font-weight: 650;
+  color: #2f2c27;
+}
+
+.resume-builder .resume-sheet-role-head .resume-sheet-project-title {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.resume-builder .resume-sheet-role,
+.resume-builder .resume-sheet-section {
+  break-inside: avoid;
 }
 
 .resume-builder .resume-side {
@@ -471,9 +521,19 @@
     max-width: none;
   }
 
-  @page {
-    margin: 12mm;
+  .resume-builder .resume-sheet {
+    font-family: Arial, Helvetica, sans-serif;
   }
+
+  .resume-builder .resume-sheet-head h2 {
+    font-size: 22pt;
+  }
+
+  .resume-builder .resume-sheet-role,
+  .resume-builder .resume-sheet-section {
+    break-inside: avoid;
+  }
+
 }
 
 /* ---------- post-build editor ---------- */
@@ -853,4 +913,387 @@
   .resume-builder .resume-edit-section-head {
     flex-direction: column;
   }
+}
+
+/* -------- GitHub profile project recommendations -------- */
+
+.resume-field-hint {
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--pro-subtle);
+}
+
+.resume-github {
+  border: 1px solid var(--pro-line);
+  background: var(--pro-surface);
+  border-radius: 14px;
+  padding: 18px;
+  margin-bottom: 24px;
+}
+
+.resume-github-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.resume-github-head .mono {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: var(--pro-accent);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+
+.resume-github-head h3 {
+  margin: 4px 0 4px;
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+
+.resume-github-head p {
+  margin: 0;
+  max-width: 62ch;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--pro-muted);
+}
+
+.resume-github-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.resume-github-form input {
+  width: 210px;
+  border: 1px solid var(--pro-line);
+  background: #fff;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.resume-github-form input:focus {
+  outline: 2px solid var(--pro-accent);
+  outline-offset: 1px;
+}
+
+.resume-github-error,
+.resume-github-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.resume-github-error {
+  color: #a13a2a;
+}
+
+.resume-github-note {
+  color: var(--pro-muted);
+}
+
+.resume-github-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.resume-github-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid var(--pro-line);
+  background: #fff;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.resume-github-item.is-selected {
+  border-color: #c9a26f;
+  background: #fdf8f0;
+}
+
+.resume-github-item > label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.resume-github-item input[type="checkbox"] {
+  margin-top: 3px;
+  accent-color: #b9782f;
+}
+
+.resume-github-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.resume-github-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.resume-github-title strong {
+  font-size: 12.5px;
+  color: var(--pro-ink);
+}
+
+.resume-github-title em {
+  font-style: normal;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #3f632c;
+  background: #edf4e9;
+  border-radius: 99px;
+  padding: 2px 6px;
+}
+
+.resume-github-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--pro-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.resume-github-meta {
+  font-size: 10px;
+  color: var(--pro-subtle);
+}
+
+.resume-github-item > a {
+  flex: 0 0 auto;
+  color: var(--pro-muted);
+  padding: 2px;
+}
+
+.resume-github-item > a:hover {
+  color: var(--pro-accent);
+}
+
+@media (max-width: 640px) {
+  .resume-github-form {
+    width: 100%;
+  }
+  .resume-github-form input {
+    flex: 1;
+    width: auto;
+  }
+}
+
+.resume-version-note {
+  margin: 6px 0 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #3f632c;
+}
+
+/* -------- strict one-page skills export -------- */
+
+.resume-measure {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 710px;
+  height: auto;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.resume-measure-item {
+  width: 710px;
+}
+
+.resume-measure .resume-sheet {
+  width: 710px;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.resume-builder .resume-sheet.is-onepage {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  color: #111;
+}
+
+.resume-builder .resume-sheet.is-onepage {
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-head {
+  padding-bottom: 4pt;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-head h2 {
+  font-size: 18pt;
+  font-weight: 700;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-headline {
+  margin-top: 1pt;
+  font-size: 9.5pt;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-contact {
+  margin-top: 1pt;
+  font-size: 8.5pt;
+  line-height: 1;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-section {
+  margin-top: 6pt;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-section h3 {
+  margin-bottom: 2pt;
+  padding-bottom: 1pt;
+  font-size: 11pt;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  border-bottom: 0.5pt solid #000;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-section > p,
+.resume-builder .resume-sheet.is-onepage .resume-sheet-skill-line {
+  margin: 0;
+  font-size: 10pt;
+  line-height: 1;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-roles {
+  gap: 5pt;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-role-head {
+  margin-bottom: 1pt;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-role-head strong {
+  font-size: 10.5pt;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-role-head span {
+  font-size: 9pt;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-role-head em {
+  font-size: 8.5pt;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-role ul,
+.resume-builder .resume-sheet.is-onepage .resume-sheet-flat {
+  margin: 0;
+  padding-left: 0.15in;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-role li,
+.resume-builder .resume-sheet.is-onepage .resume-sheet-flat li {
+  margin: 2pt 0 0;
+  font-size: 10pt;
+  line-height: 1;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    color: #111 !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  #resume-sheet,
+  #resume-sheet * {
+    visibility: visible !important;
+  }
+
+  .studio-nav,
+  .resume-hero,
+  .resume-result-head,
+  .resume-result-actions,
+  .resume-edit-panel,
+  .resume-github,
+  .resume-back-links,
+  .resume-version-note,
+  .resume-side,
+  .resume-measure,
+  .grain,
+  .studio-footer {
+    display: none !important;
+  }
+
+  .resume-builder,
+  .resume-builder main,
+  .resume-builder .shell,
+  .resume-builder .resume-result,
+  .resume-builder .resume-result-grid {
+    display: block !important;
+    width: auto !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: #fff !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+
+  #resume-sheet {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 10mm 11mm !important;
+    box-sizing: border-box !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  #resume-sheet,
+  #resume-sheet * {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+}
+
+.resume-measure .resume-sheet {
+  font-family: Arial, Helvetica, sans-serif;
 }

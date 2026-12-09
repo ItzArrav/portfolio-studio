@@ -510,9 +510,20 @@
   color: #8f887c;
 }
 
+.admin-table-hint {
+  display: none;
+}
+
 @media (max-width: 760px) {
   .admin-shell {
     width: calc(100% - 28px);
+  }
+
+  .admin-table-hint {
+    display: block;
+    margin: 8px 0 0;
+    font-size: 10px;
+    color: #8f887c;
   }
 
   .admin-create {
@@ -535,7 +546,4 @@
     font-size: 30px;
   }
 
-  .admin-nav nav a:last-child {
-    display: none;
-  }
 }

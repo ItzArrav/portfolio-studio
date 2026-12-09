@@ -5,6 +5,7 @@ import ExcelJS from "exceljs";
 import nodemailer from "nodemailer";
 import { PUBLIC_URL, searchJobs } from "./jobs.js";
 import { primaryUsername } from "./auth.js";
+import { registerSheetLinks } from "./applyClicks.js";
 import type {
   JobAlert,
   JobAlertRunResult,
@@ -326,10 +327,11 @@ function postedLabel(value: string | null): string {
   return new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-async function buildWorkbook(
+export async function buildWorkbook(
   alert: StoredJobAlert,
   jobs: MatchedJob[],
-): Promise<{ buffer: Buffer; file: string }> {
+  tokensInput?: string[],
+): Promise<{ buffer: Buffer; file: string; tokens: string[] }> {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Portfolio Studio";
   workbook.created = new Date();
@@ -363,6 +365,11 @@ async function buildWorkbook(
   sheet.getRow(1).alignment = { vertical: "middle" };
   sheet.getRow(1).height = 22;
 
+  // Route Apply links through our click tracker so Analytics can show which
+  // roles were opened from the Excel digest or the email.
+  const trackingTokens =
+    tokensInput ?? (await registerSheetLinks(alertOwner(alert), alert.id, jobs));
+
   jobs.forEach((job, index) => {
     const row = sheet.addRow({
       rank: index + 1,
@@ -383,9 +390,16 @@ async function buildWorkbook(
       bold: true,
       color: { argb: job.match >= 80 ? "FF166534" : job.match >= 65 ? "FF92400E" : "FF6B7280" },
     };
-    row.getCell("title").value = { text: job.title, hyperlink: job.url };
+    const token = trackingTokens[index];
+    const link = token
+      ? `${PUBLIC_URL}/api/track/apply/${token}`
+      : job.url;
+    row.getCell("title").value = { text: job.title, hyperlink: link };
     row.getCell("title").font = { color: { argb: "FF1D4ED8" }, underline: true };
-    row.getCell("url").value = { text: job.url, hyperlink: job.url };
+    row.getCell("url").value = {
+      text: token ? "Apply on employer site" : job.url,
+      hyperlink: link,
+    };
     row.getCell("url").font = { color: { argb: "FF1D4ED8" }, underline: true };
     row.height = 20;
   });
@@ -422,7 +436,7 @@ async function buildWorkbook(
   await fs.mkdir(OUTBOX_DIR, { recursive: true, mode: 0o700 });
   const file = path.join(OUTBOX_DIR, `alert-${alert.id}.xlsx`);
   await fs.writeFile(file, buffer, { mode: 0o600 });
-  return { buffer, file };
+  return { buffer, file, tokens: trackingTokens };
 }
 
 /* ----------------------------- email ------------------------------- */
@@ -441,7 +455,15 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-export function digestHtml(alert: StoredJobAlert, jobs: MatchedJob[]): string {
+function trackedUrl(job: MatchedJob, token?: string): string {
+  return token ? `${PUBLIC_URL}/api/track/apply/${token}` : job.url;
+}
+
+export function digestHtml(
+  alert: StoredJobAlert,
+  jobs: MatchedJob[],
+  tokens: string[] = [],
+): string {
   const date = new Date().toLocaleDateString("en-GB", {
     day: "numeric",
     month: "short",
@@ -450,9 +472,9 @@ export function digestHtml(alert: StoredJobAlert, jobs: MatchedJob[]): string {
   const jobRows = jobs
     .slice(0, 10)
     .map(
-      (job) => `<div class="job">
+      (job, index) => `<div class="job">
         <span class="match">${job.match}% match</span>
-        <div><a class="title" href="${escapeHtml(job.url)}">${escapeHtml(job.title)}</a></div>
+        <div><a class="title" href="${escapeHtml(trackedUrl(job, tokens[index]))}">${escapeHtml(job.title)}</a></div>
         <div class="meta">${escapeHtml(job.company)}${job.location ? ` &middot; ${escapeHtml(job.location)}` : ""}${job.sourceLabel ? ` &middot; ${escapeHtml(job.sourceLabel)}` : ""}</div>
       </div>`,
     )
@@ -503,7 +525,11 @@ export function digestHtml(alert: StoredJobAlert, jobs: MatchedJob[]): string {
 </html>`;
 }
 
-function digestText(alert: StoredJobAlert, jobs: MatchedJob[]): string {
+function digestText(
+  alert: StoredJobAlert,
+  jobs: MatchedJob[],
+  tokens: string[] = [],
+): string {
   const lines = [
     `${jobs.length} new role${jobs.length === 1 ? "" : "s"} for ${alert.candidateName}`,
     "",
@@ -511,7 +537,7 @@ function digestText(alert: StoredJobAlert, jobs: MatchedJob[]): string {
   jobs.slice(0, 10).forEach((job, index) => {
     lines.push(`${index + 1}. ${job.match}% — ${job.title}`);
     lines.push(`   ${job.company}${job.location ? ` · ${job.location}` : ""}`);
-    lines.push(`   ${job.url}`);
+    lines.push(`   ${trackedUrl(job, tokens[index])}`);
     lines.push("");
   });
   lines.push(
@@ -526,12 +552,12 @@ type SendOutcome = { status: JobAlertStatus; error?: string };
 async function sendDigest(
   alert: StoredJobAlert,
   jobs: MatchedJob[],
-  sheet: { buffer: Buffer; name: string },
+  sheet: { buffer: Buffer; name: string; tokens?: string[] },
 ): Promise<SendOutcome> {
   const firstName = alert.candidateName.split(/\s+/)[0] || "you";
   const subject = `${jobs.length} new role${jobs.length === 1 ? "" : "s"} for ${firstName} — ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`;
-  const html = digestHtml(alert, jobs);
-  const text = digestText(alert, jobs);
+  const html = digestHtml(alert, jobs, sheet.tokens || []);
+  const text = digestText(alert, jobs, sheet.tokens || []);
 
   const resendKey = process.env.RESEND_API_KEY || "";
   if (resendKey) {
@@ -637,12 +663,15 @@ async function executeAlert(alert: StoredJobAlert): Promise<JobAlertRunResult> {
     };
   }
 
-  const sheet = await buildWorkbook(alert, fresh);
+  // One token per job, shared by the Excel sheet and the email links.
+  const tokens = await registerSheetLinks(alertOwner(alert), alert.id, fresh);
+  const sheet = await buildWorkbook(alert, fresh, tokens);
   const outcome = await sendDigest(alert, fresh, {
     buffer: sheet.buffer,
     name: `${alert.candidateName.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-job-matches-${new Date()
       .toISOString()
       .slice(0, 10)}.xlsx`,
+    tokens,
   });
 
   alert.lastSheetFile = sheet.file;

@@ -61,11 +61,18 @@ TAILORING
 - Rewrite experience bullets to match the job's language where the underlying fact is true. Start bullets with strong verbs and preserve real numbers.
 - Use 2-4 bullets per role. Keep projects relevant; add the latest project first.
 - changes: 3-6 short, concrete notes describing what you changed and why.
-- Never use generic filler: passionate, innovative, cutting-edge, synergy, leverage, empower, seamlessly, robust, elevate, unlock, transform, crafting.
+- Never use generic filler: passionate, dynamic, results-driven, detail-oriented, team player, hard-working, innovative, cutting-edge, synergy, leverage, empower, seamlessly, robust, elevate, unlock, transform, crafting, spearheaded, visionary.
+- Prefer the candidate's original bullet wording and real numbers. Do not replace a concrete outcome with an adjective.
+- Keep the fixed section order: header, summary, core skills, experience, projects, education, certifications. Never rename, merge or reorder sections.
 - Output plain text only. No markdown fences.
 
 Return ONLY valid JSON matching this exact shape:
 ${RESUME_JSON_SHAPE}`;
+
+// Phrases that make a resume sound like generic AI copy. When detected, the
+// original resume evidence is kept instead.
+const SLOP_RE =
+  /\b(passionate|dynamic|results[\s-]+driven|detail[\s-]+oriented|team\s+player|hard[\s-]+working|go[- ]getter|self[- ]starter|synergy|leverage|cutting[\s-]+edge|innovative|seamless(ly)?|robust|proven\s+(track\s+record|record|ability)|spearheaded|orchestrated|holistic|best[\s-]+in[\s-]+class|world[\s-]+class|game[\s-]+changing|revolutionary|empower|transform(ative)?|elevate|unlock|crafting|visionary|disruptive)\b/i;
 
 export type ResumeBuildInput = {
   resumeText: string;
@@ -113,7 +120,7 @@ function splitList(value: string, max = 20) {
   ).slice(0, max);
 }
 
-function extractJdKeywords(jobDescription: string) {
+export function extractJdKeywords(jobDescription: string) {
   return JD_KEYWORDS.filter((term) => hasTerm(jobDescription, term)).slice(0, 40);
 }
 
@@ -407,7 +414,7 @@ Return the tailored resume JSON now.`;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const model = chatModel(attempt === 0 ? 0.3 : 0.15);
+      const model = chatModel(attempt === 0 ? 0.2 : 0.1);
       const res = await model.invoke([
         new SystemMessage(RESUME_SYSTEM_PROMPT),
         new HumanMessage(
@@ -572,7 +579,7 @@ function repairExperience(
       title = parts[1].trim();
     }
 
-    if (!company || !title) {
+    if (!company && !title) {
       removed = true;
       continue;
     }
@@ -580,6 +587,8 @@ function repairExperience(
       removed = true;
       continue;
     }
+    if (!company) company = "Independent";
+    if (!title) title = role.role || "Engineer";
 
     const companyIndex = lines.findIndex((line) =>
       key(line).includes(key(company)),
@@ -601,9 +610,10 @@ function repairExperience(
       }
     }
 
+    // Keep roles even when the base resume uses an unusual date format; losing
+    // real employment history is worse than showing an empty period.
     if (!/(19|20)\d{2}|present|current/i.test(period)) {
       removed = true;
-      continue;
     }
 
     roles.push({
@@ -643,13 +653,17 @@ function sanitizeGeneratedResume(
     profile.identity.name,
     profile.identity.location,
   );
+  const neutralSummary = `${profile.identity.headline || "Professional"} with hands-on experience across ${matchedKeywords
+    .slice(0, 6)
+    .join(", ")}.`;
+  const safeFallbackSummary = SLOP_RE.test(fallbackSummary)
+    ? neutralSummary
+    : fallbackSummary;
   const safeSummary =
-    unsupported(resume.summary).length > 0
-      ? fallbackSummary.length >= 70
-        ? fallbackSummary
-        : `${profile.identity.headline} with hands-on experience across ${matchedKeywords
-            .slice(0, 6)
-            .join(", ")}.`
+    unsupported(resume.summary).length > 0 || SLOP_RE.test(resume.summary)
+      ? safeFallbackSummary.length >= 70
+        ? safeFallbackSummary
+        : neutralSummary
       : cleanSummary(resume.summary, profile.identity.name, profile.identity.location);
   if (safeSummary !== resume.summary) removed = true;
 
@@ -659,10 +673,9 @@ function sanitizeGeneratedResume(
   ]
     .filter(Boolean)
     .join(" · ");
-  const safeHeadline =
-    unsupported(resume.headline).length > 0
-      ? fallbackHeadline
-      : resume.headline;
+  // Use the deterministic "role · top skills" headline. It is concise and
+  // avoids model-added adjectives.
+  const safeHeadline = fallbackHeadline || resume.headline;
   if (safeHeadline !== resume.headline) removed = true;
 
   const safeSkills = unique(
@@ -678,22 +691,47 @@ function sanitizeGeneratedResume(
     return { ...role, bullets: kept };
   });
 
+  // Reject any role whose company or title does not exist in the base resume.
+  const baseNormText = base.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  safeExperience = safeExperience.filter((role) => {
+    const company = role.company
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+    const title = role.role.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const companyOk =
+      Boolean(company) && company !== "independent" && baseNormText.includes(company);
+    const titleOk = Boolean(title) && baseNormText.includes(title);
+    return companyOk || titleOk;
+  });
+
   // The model sometimes drops a role. Put every real role from the base
   // resume back, without inventing bullets for it.
-  const baseExperience = extractExperienceFromText(base, [
+  const parsedBase = extractExperienceFromText(base, [
     ...profile.skills.primary,
     ...profile.skills.secondary,
   ]);
+  const baseExperience = parsedBase.length ? parsedBase : profile.experience;
   const keptCompanies = new Set(
     safeExperience.map((role) => role.company.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()),
   );
+  const keptRolePeriods = new Set(
+    safeExperience.map((role) =>
+      `${role.role.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()}|${role.period
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()}`,
+    ),
+  );
   const missingRoles = baseExperience
-    .filter(
-      (role) =>
-        !keptCompanies.has(
-          role.company.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(),
-        ),
-    )
+    .filter((role) => {
+      const company = role.company.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      const rolePeriod = `${role.role
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()}|${role.period.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()}`;
+      return !keptCompanies.has(company) && !keptRolePeriods.has(rolePeriod);
+    })
     .map((role) => ({
       company: role.company,
       role: role.role,
@@ -710,6 +748,37 @@ function sanitizeGeneratedResume(
       (a, b) => periodWeight(b.period) - periodWeight(a.period),
     );
   }
+
+  // Replace AI filler with the candidate's original evidence for that role.
+  const normKey = (value: string) =>
+    value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  safeExperience = safeExperience.map((role) => {
+    const baseRole =
+      baseExperience.find(
+        (entry) =>
+          normKey(entry.company) === normKey(role.company) &&
+          normKey(entry.role) === normKey(role.role),
+      ) ||
+      baseExperience.find(
+        (entry) =>
+          normKey(entry.role) === normKey(role.role) &&
+          normKey(entry.period) === normKey(role.period),
+      );
+    const original = (
+      baseRole?.highlights.length ? baseRole.highlights : [baseRole?.summary]
+    )
+      .filter((bullet): bullet is string => Boolean(bullet))
+      .filter(
+        (bullet) => !SLOP_RE.test(bullet) && unsupported(bullet).length === 0,
+      );
+    const hadSlop = role.bullets.some((bullet) => SLOP_RE.test(bullet));
+    const cleaned = role.bullets.filter((bullet) => !SLOP_RE.test(bullet));
+    const bullets = (hadSlop ? unique([...cleaned, ...original]) : cleaned)
+      .filter(Boolean)
+      .slice(0, 4);
+    if (hadSlop) removed = true;
+    return { ...role, bullets: bullets.length ? bullets : original.slice(0, 4) };
+  });
 
   const parsedProjects = parseProjectSection(base);
   const generatedProjectMap = new Map(
@@ -732,10 +801,14 @@ function sanitizeGeneratedResume(
           .trim();
         return other.includes(canonicalKey) || canonicalKey.includes(other);
       });
-    const kept = (generated?.bullets || []).filter(
+    const generatedBullets = (generated?.bullets || []).filter(
       (bullet) => unsupported(bullet).length === 0,
     );
-    if (generated && kept.length !== generated.bullets.length) removed = true;
+    const hadSlop = generatedBullets.some((bullet) => SLOP_RE.test(bullet));
+    const kept = hadSlop ? project.bullets.slice(0, 3) : generatedBullets;
+    if (hadSlop || (generated && kept.length !== generated.bullets.length)) {
+      removed = true;
+    }
     return {
       name: project.name,
       tech: project.tech.filter((item) => hasTerm(evidence, item)),
@@ -766,9 +839,17 @@ function sanitizeGeneratedResume(
   );
   if (safeCertifications.length !== resume.certifications.length) removed = true;
 
-  const safeChanges = resume.changes.filter(
-    (change) => unsupported(change).length === 0,
-  );
+  // Deterministic changelog instead of model commentary.
+  const safeChanges = [
+    "Kept every real role, company and date from the base resume.",
+    matchedKeywords.length
+      ? `Prioritised ${matchedKeywords.slice(0, 5).join(", ")} where your evidence supports it.`
+      : "Kept the original evidence without adding unsupported skills.",
+    missingKeywords.length
+      ? `Left ${missingKeywords.length} job requirement${missingKeywords.length === 1 ? "" : "s"} as gaps instead of inserting them.`
+      : "No unsupported job requirements were added.",
+    "Applied the fixed ATS Classic template.",
+  ];
 
   return {
     ...resume,
@@ -780,12 +861,7 @@ function sanitizeGeneratedResume(
     certifications: safeCertifications,
     matchedKeywords,
     missingKeywords,
-    changes: removed
-      ? [
-          ...safeChanges.slice(0, 4),
-          "Removed job-description skills that were not supported by the base resume or latest project.",
-        ].slice(0, 6)
-      : safeChanges,
+    changes: safeChanges.slice(0, 6),
   };
 }
 

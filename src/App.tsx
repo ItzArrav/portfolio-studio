@@ -7,6 +7,8 @@ import ResumeBuilderPage from "./pages/ResumeBuilderPage";
 import LoginPage from "./pages/LoginPage";
 import LandingPage from "./pages/LandingPage";
 import AdminUsersPage from "./pages/AdminUsersPage";
+import AnalyticsPage from "./pages/AnalyticsPage";
+import WorkspacePage from "./pages/WorkspacePage";
 
 function Loader({ label = "Loading" }: { label?: string }) {
   return (
@@ -91,6 +93,22 @@ export default function App() {
         element={
           <RequireAuth>
             <ResumeBuilderPage />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/studio/workspace"
+        element={
+          <RequireAuth>
+            <WorkspacePage />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/studio/analytics"
+        element={
+          <RequireAuth>
+            <AnalyticsPage />
           </RequireAuth>
         }
       />

@@ -34,6 +34,8 @@ export default function StudioExtras({
         <Link to="/studio/resume" className={current === "resume" ? "is-current" : ""}>
           Resume builder
         </Link>
+        <Link to="/studio/workspace">Workspace</Link>
+        <Link to="/studio/analytics">Analytics</Link>
         {isSuperadmin && <Link to="/studio/users">Users</Link>}
         <span>Job search is the main workspace.</span>
         <button type="button" className="studio-extras-logout" onClick={signOut}>

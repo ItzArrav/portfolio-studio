@@ -24,6 +24,8 @@ const SOURCES = [
   "We Work Remotely",
   "Working Nomads",
   "Naukri",
+  "JobSpy",
+  "Lazee",
 ];
 
 export default function LandingPage() {
@@ -69,9 +71,7 @@ export default function LandingPage() {
           <div className="landing-shell">
             <span className="landing-kicker">Job search · resumes</span>
             <h1>
-              A job search built on
-              <br />
-              your actual work.
+              A job search built on&nbsp;your actual work.
             </h1>
             <p className="landing-lede">
               Upload a resume once. This app reads it, scans live job boards, ranks roles by
@@ -99,7 +99,7 @@ export default function LandingPage() {
               <div>
                 <span>02</span>
                 <strong>Live boards</strong>
-                <em>Eight public sources + Naukri</em>
+                <em>Free boards + Naukri, JobSpy &amp; Lazee</em>
               </div>
               <div>
                 <span>03</span>

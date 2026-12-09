@@ -17,6 +17,7 @@ export const DOMAINS = [
   "security",
   "product",
   "fullstack",
+  "general",
 ] as const;
 
 export type Domain = (typeof DOMAINS)[number];
@@ -32,6 +33,7 @@ export const DOMAIN_LABELS: Record<Domain, string> = {
   security: "Security & infrastructure",
   product: "Product engineering",
   fullstack: "Full-stack product engineering",
+  general: "General professional",
 };
 
 export const DOMAIN_STATEMENTS: Record<Domain, string> = {
@@ -55,6 +57,8 @@ export const DOMAIN_STATEMENTS: Record<Domain, string> = {
     "I turn ambiguous product ideas into shipped software with measurable outcomes.",
   fullstack:
     "I build end-to-end products, from the first sketch to the production deploy.",
+  general:
+    "I bring practical, evidence-based experience to the role and the team.",
 };
 
 export const focusSchema = z.object({

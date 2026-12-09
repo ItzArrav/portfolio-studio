@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Link } from "react-router-dom";
 import {
@@ -25,6 +25,7 @@ import {
   MapPin,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Search,
   Sparkles,
@@ -34,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  ApplicationOutreach,
   ApplicationStatus,
   Job,
   JobAlert,
@@ -41,26 +43,36 @@ import type {
   JobPreferences,
   JobSearchResult,
   MatchedJob,
+  ResumeRoleScan,
 } from "../shared/jobs";
+import type { EmailTemplate } from "../shared/workspace";
 import { APPLICATION_STATUSES } from "../shared/jobs";
 import {
+  addSkill,
+  createEmailTemplate,
   createJobAlert,
   deleteJobAlert,
   downloadJobAlertSheet,
   fetchApplications,
+  fetchEmailTemplates,
   fetchJobAlerts,
+  fetchLazeeStatus,
+  fetchSkills,
+  markOutreachReplied,
+  removeSkill,
   prepareApplication,
   runJobAlert,
+  saveSavedSearch,
+  scanResume,
   searchJobs,
+  sendOutreach,
   updateApplication,
   updateJobAlert,
 } from "../lib/api";
 import "./StudioPage.css";
 import "./StudioPro.css";
 import "./JobsPage.css";
-import AccountMenu from "../components/AccountMenu";
-import LogoMark from "../components/LogoMark";
-import StudioExtras from "../components/StudioExtras";
+import StudioHeader from "../components/StudioHeader";
 
 type Stage = "idle" | "working" | "ready";
 
@@ -80,12 +92,13 @@ const SOURCE_LINKS: Record<string, string> = {
   weworkremotely: "https://weworkremotely.com",
   workingnomads: "https://www.workingnomads.com",
   theirstack: "https://theirstack.com",
-  mantiks: "https://mantiks.io",
   hirebase: "https://www.hirebase.org",
   jsearch: "https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch",
   serpapi: "https://serpapi.com",
   naukri: "https://www.naukri.com",
-  jooble: "https://jooble.org",
+  linkedin: "https://www.linkedin.com/jobs/",
+  jobspy: "https://github.com/Bunsly/JobSpy",
+  lazee: "https://lazee.dev/careers",
   careerjet: "https://www.careerjet.co.in",
   indeed: "https://www.indeed.com",
 };
@@ -146,11 +159,15 @@ function JobCard({
   application,
   onOpen,
   onPrepare,
+  onAddSkill,
+  addingSkill,
 }: {
   job: MatchedJob;
   application?: JobApplication;
   onOpen: () => void;
   onPrepare: () => void;
+  onAddSkill: (skill: string) => void;
+  addingSkill: string;
 }) {
   return (
     <article className="job-card">
@@ -211,9 +228,23 @@ function JobCard({
       )}
 
       {job.missing.length > 0 && (
-        <p className="job-missing">
-          <span>Not in your resume:</span> {job.missing.join(" · ")}
-        </p>
+        <div className="job-missing">
+          <span>Not in your resume — add only if you truly have it:</span>
+          <div className="job-missing-tags">
+            {job.missing.map((skill) => (
+              <button
+                key={skill}
+                type="button"
+                className="skill-gap"
+                onClick={() => onAddSkill(skill)}
+                disabled={Boolean(addingSkill)}
+                title="Add to matching skills (never written into your resume or cover letter)"
+              >
+                {skill} <Plus size={10} />
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       <div className="job-actions">
@@ -252,6 +283,11 @@ export default function JobsPage() {
   const [error, setError] = useState("");
   const [warning, setWarning] = useState("");
   const [result, setResult] = useState<JobSearchResult | null>(null);
+  const [roleScan, setRoleScan] = useState<ResumeRoleScan | null>(null);
+  const [roleScanState, setRoleScanState] = useState<
+    "idle" | "scanning" | "ready" | "error"
+  >("idle");
+  const [lazeeConnected, setLazeeConnected] = useState(false);
   const [applications, setApplications] = useState<JobApplication[]>([]);
   const [alerts, setAlerts] = useState<JobAlert[]>([]);
   const [alertEmail, setAlertEmail] = useState("");
@@ -265,6 +301,12 @@ export default function JobsPage() {
   const [source, setSource] = useState("all");
   const [minMatch, setMinMatch] = useState(0);
   const [sort, setSort] = useState<"match" | "newest">("match");
+  const [includeSeen, setIncludeSeen] = useState(false);
+  const [extraSkills, setExtraSkills] = useState<string[]>([]);
+  const [skillBusy, setSkillBusy] = useState("");
+  const [skillNotice, setSkillNotice] = useState("");
+  const [searchNotice, setSearchNotice] = useState("");
+  const [templates, setTemplates] = useState<EmailTemplate[]>([]);
   const [activeJob, setActiveJob] = useState<Job | null>(null);
   const [activeMatch, setActiveMatch] = useState(0);
   const [activeApp, setActiveApp] = useState<JobApplication | null>(null);
@@ -272,16 +314,60 @@ export default function JobsPage() {
   const [coverDraft, setCoverDraft] = useState("");
   const [savedNotice, setSavedNotice] = useState("");
   const [copied, setCopied] = useState(false);
+  const [outreachTo, setOutreachTo] = useState("");
+  const [outreachSubject, setOutreachSubject] = useState("");
+  const [outreachBody, setOutreachBody] = useState("");
+  const [outreachBusy, setOutreachBusy] = useState(false);
+  const [outreachNotice, setOutreachNotice] = useState("");
   const [appFilter, setAppFilter] = useState<"all" | ApplicationStatus>("all");
   const [searchParams] = useSearchParams();
   const internshipIntent = searchParams.get("internships") === "1";
   const intervalRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLElement>(null);
+  const roleScanSeq = useRef(0);
+
+  const scanForRoles = useCallback(async (input: { file?: File; resumeText?: string }) => {
+    const seq = ++roleScanSeq.current;
+    setRoleScanState("scanning");
+    try {
+      const scan = await scanResume(input);
+      if (seq !== roleScanSeq.current) return;
+      setRoleScan(scan);
+      setRoleScanState("ready");
+    } catch {
+      if (seq !== roleScanSeq.current) return;
+      setRoleScan(null);
+      setRoleScanState("error");
+    }
+  }, []);
 
   useEffect(() => {
     fetchApplications().then(setApplications).catch(() => {});
     fetchJobAlerts().then(setAlerts).catch(() => {});
+    fetchSkills().then(setExtraSkills).catch(() => {});
+    fetchEmailTemplates().then(setTemplates).catch(() => {});
+    fetchLazeeStatus()
+      .then((status) => setLazeeConnected(status.connected))
+      .catch(() => {});
+    try {
+      const raw = localStorage.getItem("portfolio-search-result");
+      if (raw) {
+        const saved = JSON.parse(raw) as JobSearchResult;
+        localStorage.removeItem("portfolio-search-result");
+        if (saved?.jobs) {
+          setResult(saved);
+          setPrefs(saved.preferences);
+          setAlertEmail(saved.profile.email || "");
+          setStage("ready");
+          window.setTimeout(() => {
+            resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 60);
+        }
+      }
+    } catch {
+      /* ignore malformed pending result */
+    }
   }, []);
 
   useEffect(() => {
@@ -292,6 +378,28 @@ export default function JobsPage() {
       seniority: "junior",
     }));
   }, [internshipIntent]);
+
+  useEffect(() => {
+    if (mode !== "paste") return;
+    const text = pasted.trim();
+    if (text.length < 200) {
+      roleScanSeq.current += 1;
+      setRoleScan(null);
+      setRoleScanState("idle");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void scanForRoles({ resumeText: text });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [mode, pasted, scanForRoles]);
+
+  useEffect(() => {
+    if (mode !== "upload" || file) return;
+    roleScanSeq.current += 1;
+    setRoleScan(null);
+    setRoleScanState("idle");
+  }, [mode, file]);
 
   useEffect(() => {
     if (stage !== "working") return;
@@ -322,6 +430,50 @@ export default function JobsPage() {
       return;
     }
     setFile(f);
+    void scanForRoles({ file: f });
+  }
+
+  const suggestedRoleChoices = useMemo(() => {
+    if (!roleScan) return [];
+    const existing = new Set(
+      prefs.roles
+        .split(/[,;/]/)
+        .map((role) => role.trim().toLowerCase())
+        .filter(Boolean),
+    );
+    return roleScan.roles
+      .filter((role) => !existing.has(role.toLowerCase()))
+      .slice(0, 6);
+  }, [roleScan, prefs.roles]);
+
+  function addSuggestedRole(role: string) {
+    setPrefs((current) => {
+      const existing = current.roles
+        .split(/[,;/]/)
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      if (existing.some((entry) => entry.toLowerCase() === role.toLowerCase())) {
+        return current;
+      }
+      return { ...current, roles: [...existing, role].join(", ") };
+    });
+  }
+
+  function addAllSuggestedRoles() {
+    setPrefs((current) => {
+      const existing = current.roles
+        .split(/[,;/]/)
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      const keys = new Set(existing.map((entry) => entry.toLowerCase()));
+      for (const role of suggestedRoleChoices) {
+        if (!keys.has(role.toLowerCase())) {
+          existing.push(role);
+          keys.add(role.toLowerCase());
+        }
+      }
+      return { ...current, roles: existing.join(", ") };
+    });
   }
 
   async function run() {
@@ -335,12 +487,21 @@ export default function JobsPage() {
       setError("Paste at least a few lines of resume text.");
       return;
     }
+    const targetRoles = prefs.roles
+      .split(/[,;/]/)
+      .map((role) => role.trim())
+      .filter(Boolean);
+    if (!targetRoles.length) {
+      setError("Add at least one target role. Separate multiple roles with commas.");
+      return;
+    }
     setStage("working");
     try {
       const res = await searchJobs({
         file: mode === "upload" ? file || undefined : undefined,
         resumeText: mode === "paste" ? pasted : undefined,
         preferences: prefs,
+        includeSeen,
       });
       setResult(res);
       setAlertEmail(res.profile.email || "");
@@ -356,6 +517,59 @@ export default function JobsPage() {
       setError((err as Error).message);
       setStage("idle");
       setProgress(0);
+    }
+  }
+
+  async function saveCurrentSearch() {
+    if (!result) return;
+    const name = window.prompt(
+      "Name this search",
+      `${prefs.roles || "Search"}${prefs.location ? ` · ${prefs.location}` : ""}`,
+    );
+    if (!name) return;
+    try {
+      const saved = await saveSavedSearch({
+        name,
+        file: mode === "upload" ? file || undefined : undefined,
+        resumeText: mode === "paste" ? pasted : undefined,
+        preferences: prefs,
+      });
+      setSearchNotice(`Saved “${saved.name}” — open Workspace to rerun it.`);
+      window.setTimeout(() => setSearchNotice(""), 6000);
+    } catch (err) {
+      setSearchNotice((err as Error).message);
+    }
+  }
+
+  function applyTemplate(id: string) {
+    const template = templates.find((entry) => entry.id === id);
+    if (!template) return;
+    const fill = (value: string) =>
+      value
+        .replaceAll("{{role}}", activeJob?.title || "")
+        .replaceAll("{{company}}", activeJob?.company || "")
+        .replaceAll("{{name}}", "");
+    setOutreachSubject(fill(template.subject));
+    setOutreachBody(fill(template.body));
+    setOutreachNotice(`Loaded template “${template.name}”.`);
+  }
+
+  async function saveOutreachTemplate() {
+    if (!activeJob) return;
+    const name = window.prompt("Name this template", `${activeJob.title} outreach`);
+    if (!name) return;
+    try {
+      const template = await createEmailTemplate({
+        name,
+        subject: outreachSubject,
+        body: outreachBody,
+      });
+      setTemplates((prev) =>
+        [...prev, template].sort((a, b) => a.name.localeCompare(b.name)),
+      );
+      setOutreachNotice(`Template “${template.name}” saved.`);
+    } catch (err) {
+      setOutreachNotice((err as Error).message);
     }
   }
 
@@ -384,6 +598,7 @@ export default function JobsPage() {
     if (existing) {
       setActiveApp(existing);
       setCoverDraft(existing.coverLetter);
+      primeOutreach(existing);
       setKitLoading(false);
       return;
     }
@@ -392,6 +607,7 @@ export default function JobsPage() {
       const app = await prepareApplication(result.runId, job.id);
       setActiveApp(app);
       setCoverDraft(app.coverLetter);
+      primeOutreach(app);
       setApplications((prev) => [app, ...prev.filter((x) => x.id !== app.id)]);
     } catch (err) {
       setError((err as Error).message);
@@ -400,14 +616,111 @@ export default function JobsPage() {
     }
   }
 
+  async function addMissingSkill(skill: string) {
+    if (skillBusy) return;
+    setSkillBusy(skill);
+    setSkillNotice("");
+    try {
+      const updated = await addSkill(skill);
+      setExtraSkills(updated);
+      setSkillNotice(
+        `${skill} added — used for matching only, never written into your resume.`,
+      );
+      setResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              jobs: prev.jobs.map((job) => ({
+                ...job,
+                missing: job.missing.filter(
+                  (item) => item.toLowerCase() !== skill.toLowerCase(),
+                ),
+              })),
+            }
+          : prev,
+      );
+    } catch (err) {
+      setSkillNotice((err as Error).message);
+    } finally {
+      setSkillBusy("");
+      setTimeout(() => setSkillNotice(""), 5000);
+    }
+  }
+
+  async function removeBankSkill(skill: string) {
+    if (skillBusy) return;
+    setSkillBusy(skill);
+    setSkillNotice("");
+    try {
+      const updated = await removeSkill(skill);
+      setExtraSkills(updated);
+      setSkillNotice(`${skill} removed.`);
+    } catch (err) {
+      setSkillNotice((err as Error).message);
+    } finally {
+      setSkillBusy("");
+      setTimeout(() => setSkillNotice(""), 5000);
+    }
+  }
+
+  function primeOutreach(app: JobApplication) {
+    setOutreachTo("");
+    setOutreachSubject(`Application: ${app.job.title} at ${app.job.company}`);
+    setOutreachBody(app.coverLetter || "");
+    setOutreachNotice("");
+  }
+
   function openSaved(app: JobApplication) {
     setActiveJob(app.job);
     setActiveMatch(app.match);
     setActiveApp(app);
     setCoverDraft(app.coverLetter);
+    primeOutreach(app);
     setKitLoading(false);
     setSavedNotice("");
     setError("");
+  }
+
+  async function markOutreachReply(item: ApplicationOutreach) {
+    if (!activeApp) return;
+    setOutreachBusy(true);
+    setOutreachNotice("");
+    try {
+      const updated = await markOutreachReplied(activeApp.id, item.id);
+      setActiveApp(updated);
+      setApplications((prev) => prev.map((app) => (app.id === updated.id ? updated : app)));
+      setOutreachNotice("Marked as replied.");
+    } catch (err) {
+      setOutreachNotice((err as Error).message);
+    } finally {
+      setOutreachBusy(false);
+    }
+  }
+
+  async function sendOutreachEmail() {
+    if (!activeApp) return;
+    setOutreachBusy(true);
+    setOutreachNotice("");
+    try {
+      const data = await sendOutreach(activeApp.id, {
+        to: outreachTo,
+        subject: outreachSubject,
+        body: outreachBody,
+      });
+      setActiveApp(data.application);
+      setApplications((prev) =>
+        prev.map((app) => (app.id === data.application.id ? data.application : app)),
+      );
+      setOutreachNotice(
+        data.outreach.status === "sent"
+          ? `Email sent to ${data.outreach.to}.`
+          : `Send failed: ${data.outreach.error || "unknown error"}`,
+      );
+    } catch (err) {
+      setOutreachNotice((err as Error).message);
+    } finally {
+      setOutreachBusy(false);
+    }
   }
 
   async function saveKit(status?: ApplicationStatus, letter?: string) {
@@ -550,17 +863,16 @@ export default function JobsPage() {
   const allNaukri =
     Boolean(result?.jobs.length) && result!.jobs.every((job) => job.source === "naukri");
   const directQuery =
-    prefs.roles.split(",")[0]?.trim() ||
+    prefs.roles
+      .split(/[,;/]/)
+      .map((role) => role.trim())
+      .filter(Boolean)[0] ||
     result?.profile.roles[0] ||
     result?.profile.focusLabel ||
-    "software engineer";
+    "Professional";
   const directLocation = prefs.location || result?.profile.location || "India";
   const directCity = directLocation.split(",")[0]?.trim() || "India";
   const portalLinks = [
-    {
-      label: "Jooble",
-      url: `https://jooble.org/SearchResult?ukey=${encodeURIComponent(directQuery)}&rgn=${encodeURIComponent(directCity)}`,
-    },
     {
       label: "Careerjet",
       url: `https://www.careerjet.co.in/search/jobs?s=${encodeURIComponent(directQuery)}&l=${encodeURIComponent(directCity)}`,
@@ -635,20 +947,7 @@ export default function JobsPage() {
     <div className="studio-root studio-v2 studio-v3 jobs-lab" data-theme="ember">
       <div className="grain" aria-hidden="true" />
 
-      <header className="studio-nav">
-        <div className="shell studio-nav-inner">
-          <Link to="/studio" className="brand">
-            <LogoMark />
-            <span className="brand-name">
-              Portfolio <span className="brand-thin">Jobs</span>
-            </span>
-          </Link>
-          <div className="studio-nav-actions">
-            <AccountMenu />
-            <StudioExtras />
-          </div>
-        </div>
-      </header>
+      <StudioHeader page="jobs" />
 
       <main>
         <section className="jobs-workspace-hero">
@@ -658,13 +957,13 @@ export default function JobsPage() {
                 <span className="eyebrow">Job search</span>
                 <h1>Find your next role.</h1>
                 <p>
-                  Upload a r&eacute;sum&eacute;, set the filters, and get a ranked shortlist from
+                  Upload a resume, set the filters, and get a ranked shortlist from
                   live job boards. Every application kit is written from your real experience.
                 </p>
               </div>
               <div className="jobs-workspace-links">
                 <Link to="/studio/resume" className="jobs-text-link">
-                  Tailor r&eacute;sum&eacute;
+                  Tailor resume
                 </Link>
               </div>
             </header>
@@ -733,7 +1032,12 @@ export default function JobsPage() {
                               <FileText size={21} />
                             </span>
                             <strong>{file.name}</strong>
-                            <span>{(file.size / 1024).toFixed(0)} KB · ready</span>
+                            <span>
+                              {file.size < 1024
+                                ? "<1 KB"
+                                : `${(file.size / 1024).toFixed(file.size < 10_240 ? 1 : 0)} KB`}{" "}
+                              · ready
+                            </span>
                             <em>click to replace</em>
                           </>
                         ) : (
@@ -759,13 +1063,71 @@ export default function JobsPage() {
 
                     <div className="job-prefs">
                       <label className="field">
-                        <span>Roles to target (optional)</span>
+                        <span>Target roles (required)</span>
                         <input
                           value={prefs.roles}
                           onChange={(e) => setPrefs({ ...prefs, roles: e.target.value })}
-                          placeholder="Cloud engineer, platform engineer"
+                          placeholder="e.g. Supply Chain Manager, Procurement Analyst"
+                          aria-required="true"
                         />
+                        <small className="job-field-hint">
+                          Separate multiple roles with commas. The first role is used for the
+                          direct portal links.
+                        </small>
                       </label>
+                      {(roleScanState === "scanning" ||
+                        roleScanState === "error" ||
+                        suggestedRoleChoices.length > 0 ||
+                        (roleScanState === "ready" &&
+                          roleScan !== null &&
+                          roleScan.roles.length === 0)) && (
+                        <div className="role-suggestions" aria-live="polite">
+                          <div className="role-suggestions-head">
+                            <span>Suggested from your resume</span>
+                            {roleScanState === "scanning" && (
+                              <Loader2 size={12} className="spin" />
+                            )}
+                            {roleScanState === "ready" &&
+                              suggestedRoleChoices.length > 1 && (
+                                <button
+                                  type="button"
+                                  className="role-suggestion-all"
+                                  onClick={addAllSuggestedRoles}
+                                >
+                                  Use all
+                                </button>
+                              )}
+                          </div>
+                          {roleScanState === "scanning" ? (
+                            <small>Reading your experience…</small>
+                          ) : roleScanState === "error" ? (
+                            <small>Could not suggest roles. Enter them manually.</small>
+                          ) : roleScanState === "ready" &&
+                            roleScan !== null &&
+                            roleScan.roles.length === 0 ? (
+                            <small>
+                              No clear role titles found. Type the roles you want.
+                            </small>
+                          ) : (
+                            <div className="role-suggestion-list">
+                              {suggestedRoleChoices.map((role) => (
+                                <button
+                                  type="button"
+                                  className="skill-chip"
+                                  key={role}
+                                  onClick={() => addSuggestedRole(role)}
+                                >
+                                  <Plus size={10} />
+                                  {role}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <small className="job-field-hint">
+                            Click a role to add it. Nothing changes unless you choose it.
+                          </small>
+                        </div>
+                      )}
                       <div className="field-row">
                         <label className="field">
                           <span>Location</span>
@@ -847,6 +1209,18 @@ export default function JobsPage() {
                             <small>Intern, trainee, graduate</small>
                           </span>
                         </label>
+                        <label className="remote-toggle">
+                          <input
+                            type="checkbox"
+                            checked={!includeSeen}
+                            onChange={(e) => setIncludeSeen(!e.target.checked)}
+                          />
+                          <span className="remote-switch" aria-hidden="true" />
+                          <span>
+                            New roles only
+                            <small>Hide already-seen jobs</small>
+                          </span>
+                        </label>
                       </div>
                     </div>
 
@@ -863,10 +1237,18 @@ export default function JobsPage() {
                       <ArrowUpRight size={16} />
                     </button>
                     <p className="studio-fine">
-                      Live sources: Remotive, Arbeitnow, Himalayas, Remote OK, Jobicy, We Work
-                      Remotely, Working Nomads and Naukri. Add TheirStack, Hirebase, Mantiks,
-                      JSearch, SerpAPI, Jooble, Careerjet or HasData (Indeed) keys for more
-                      portals.
+                      <span>
+                        Live sources: Remotive, Arbeitnow, Himalayas, Remote OK, Jobicy, We Work
+                        Remotely, Working Nomads, Naukri, JobSpy (Indeed) and Lazee.dev (tech
+                        roles).{" "}
+                        {lazeeConnected ? (
+                          "Lazee connected."
+                        ) : (
+                          <a href="/api/lazee/connect">Connect Lazee</a>
+                        )}{" "}
+                        Add TheirStack, Hirebase, JSearch, SerpAPI, Careerjet or HasData
+                        (Indeed) keys for more portals.
+                      </span>
                     </p>
                   </>
                 )}
@@ -920,11 +1302,22 @@ export default function JobsPage() {
                         {result.profile.focusLabel} · {strong} strong matches · {result.scanned}{" "}
                         roles scanned in {(result.durationMs / 1000).toFixed(1)}s
                       </p>
+                      {searchNotice && (
+                        <p className="search-summary-notice">{searchNotice}</p>
+                      )}
                     </div>
                     <div className="search-summary-actions">
                       <a href="#job-results" className="btn btn-accent">
                         See matches <ArrowRight size={14} />
                       </a>
+                      {(mode === "upload" ? Boolean(file) : pasted.trim().length > 200) && (
+                        <button
+                          className="btn btn-ghost"
+                          onClick={() => void saveCurrentSearch()}
+                        >
+                          <FileText size={14} /> Save search
+                        </button>
+                      )}
                       <button className="btn btn-ghost" onClick={resetSearch}>
                         <RefreshCw size={14} /> New search
                       </button>
@@ -948,7 +1341,8 @@ export default function JobsPage() {
                     Matches for {result.profile.name} · {result.profile.headline}
                   </p>
                   <p className="job-location-note">
-                    Location: {result.preferences.location || result.profile.location} ·{" "}
+                    Target roles: {result.preferences.roles} · Location:{" "}
+                    {result.preferences.location || result.profile.location} ·{" "}
                     {result.preferences.includeWorldwide
                       ? "worldwide remote included"
                       : "strict location only"}{" "}
@@ -957,6 +1351,13 @@ export default function JobsPage() {
                       ? `${result.profile.seniority} (from resume)`
                       : result.preferences.seniority}
                   </p>
+                  {(result.seenHidden ?? 0) > 0 && (
+                    <p className="job-location-note">
+                      {result.seenHidden} earlier match
+                      {result.seenHidden === 1 ? "" : "es"} hidden as already seen · untick{" "}
+                      <b>New roles only</b> to include them
+                    </p>
+                  )}
                 </div>
                 <div className="job-source-list">
                   {sources.map((s) => (
@@ -1000,7 +1401,7 @@ export default function JobsPage() {
                     <p>
                       The free job feeds have limited{" "}
                       {result.preferences.location || result.profile.location} inventory. Turn on{" "}
-                      <b>Worldwide remote</b>, add a TheirStack/Hirebase/Mantiks/JSearch key, or
+                      <b>Worldwide remote</b>, add a TheirStack/Hirebase/JSearch key, or
                       use the direct searches below.
                     </p>
                   </div>
@@ -1071,8 +1472,8 @@ export default function JobsPage() {
                     <strong>All current matches are from Naukri.</strong>
                     <p>
                       The free global feeds are remote-first and mostly filtered out by strict
-                      India. Add <b>TheirStack</b>, <b>Hirebase</b>, <b>Mantiks</b>,{" "}
-                      <b>JSearch</b>, <b>Jooble</b> or <b>Careerjet</b> keys, or use the direct
+                      India. Add <b>TheirStack</b>, <b>Hirebase</b>,{" "}
+                      <b>JSearch</b> or <b>Careerjet</b> keys, or use the direct
                       portal searches below for more India inventory.
                     </p>
                   </div>
@@ -1123,6 +1524,29 @@ export default function JobsPage() {
                 </label>
               </div>
 
+              {(extraSkills.length > 0 || skillNotice) && (
+                <div className="skill-bank">
+                  <span>
+                    Added skills{" "}
+                    <small>(matching only — never added to your resume)</small>
+                  </span>
+                  <div className="skill-bank-list">
+                    {extraSkills.map((skill) => (
+                      <button
+                        key={skill}
+                        type="button"
+                        className="skill-chip"
+                        onClick={() => removeBankSkill(skill)}
+                        title="Remove from matching"
+                      >
+                        {skill} <X size={10} />
+                      </button>
+                    ))}
+                    {skillNotice && <em className="skill-notice">{skillNotice}</em>}
+                  </div>
+                </div>
+              )}
+
               <div className="direct-search">
                 <span>Search directly</span>
                 <a
@@ -1160,7 +1584,7 @@ export default function JobsPage() {
                   Direct links. Naukri is fetched through the self-hosted MCP scraper.
                   LinkedIn, Indeed, Glassdoor, ZipRecruiter, Dice, Foundit, TimesJobs, Shine,
                   Hirist, Instahyre, Cutshort and Wellfound open their own searches. Add
-                  TheirStack, Hirebase, Mantiks, JSearch, SerpAPI, Jooble, Careerjet or HasData
+                  TheirStack, Hirebase, JSearch, SerpAPI, Careerjet or HasData
                   (Indeed) keys for automatic fetching.
                 </em>
               </div>
@@ -1200,13 +1624,16 @@ export default function JobsPage() {
                 <div className="job-empty">
                   <Search size={22} />
                   <h3>
-                    {result.preferences.seniority !== "auto"
-                      ? `No ${result.preferences.seniority}-level roles passed these filters.`
-                      : "No roles passed these filters."}
+                    {result.jobs.length === 0 && (result.seenHidden ?? 0) > 0
+                      ? "All current matches were already seen."
+                      : result.preferences.seniority !== "auto"
+                        ? `No ${result.preferences.seniority}-level roles passed these filters.`
+                        : "No roles passed these filters."}
                   </h3>
                   <p>
-                    Try <b>Auto</b> (from your resume) or <b>Mid-level</b>, widen the location, or
-                    turn on Worldwide remote.
+                    {result.jobs.length === 0 && (result.seenHidden ?? 0) > 0
+                      ? "Untick New roles only and run the search again to revisit them."
+                      : "Try Auto (from your resume) or Mid-level, widen the location, or turn on Worldwide remote."}
                   </p>
                 </div>
               ) : (
@@ -1221,6 +1648,8 @@ export default function JobsPage() {
                         if (app) openSaved(app);
                       }}
                       onPrepare={() => openKit(job, job.match)}
+                      onAddSkill={addMissingSkill}
+                      addingSkill={skillBusy}
                     />
                   ))}
                 </div>
@@ -1488,15 +1917,6 @@ export default function JobsPage() {
         )}
       </main>
 
-      <footer className="studio-footer">
-        <div className="shell">
-          <span>Job search · applications are submitted on the employer's site</span>
-          <Link to="/studio/resume">
-            Resume builder <ArrowUpRight size={13} />
-          </Link>
-        </div>
-      </footer>
-
       {activeJob && (
         <div className="kit-overlay" onClick={() => setActiveJob(null)}>
           <div className="kit-panel" onClick={(e) => e.stopPropagation()}>
@@ -1585,6 +2005,115 @@ export default function JobsPage() {
                       You submit on the employer's site. Mark it applied once it is sent.
                       {savedNotice && <strong> {savedNotice}.</strong>}
                     </p>
+                  </div>
+
+                  <div className="kit-outreach">
+                    <div className="kit-outreach-head">
+                      <span>
+                        <Mail size={13} /> Send to recruiter
+                      </span>
+                      <small>from the studio mailbox</small>
+                    </div>
+                    <div className="kit-outreach-templates">
+                      <select
+                        value=""
+                        onChange={(event) => applyTemplate(event.target.value)}
+                        aria-label="Load an email template"
+                      >
+                        <option value="">Load template…</option>
+                        {templates.map((template) => (
+                          <option key={template.id} value={template.id}>
+                            {template.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="kit-outreach-save"
+                        onClick={() => void saveOutreachTemplate()}
+                        disabled={!outreachSubject.trim()}
+                      >
+                        Save as template
+                      </button>
+                    </div>
+                    <div className="kit-outreach-fields">
+                      <input
+                        type="email"
+                        value={outreachTo}
+                        onChange={(event) => setOutreachTo(event.target.value)}
+                        placeholder="recruiter@company.com"
+                        autoComplete="off"
+                      />
+                      <input
+                        type="text"
+                        value={outreachSubject}
+                        onChange={(event) => setOutreachSubject(event.target.value)}
+                        placeholder="Subject"
+                      />
+                    </div>
+                    <textarea
+                      rows={5}
+                      value={outreachBody}
+                      onChange={(event) => setOutreachBody(event.target.value)}
+                      placeholder="Short, specific note grounded in your resume…"
+                    />
+                    <div className="kit-actions">
+                      <button
+                        className="btn btn-accent"
+                        onClick={sendOutreachEmail}
+                        disabled={
+                          outreachBusy ||
+                          !outreachTo.trim() ||
+                          !outreachSubject.trim() ||
+                          outreachBody.trim().length < 20
+                        }
+                      >
+                        {outreachBusy ? (
+                          <Loader2 className="spin" size={14} />
+                        ) : (
+                          <Mail size={14} />
+                        )}
+                        {outreachBusy ? "Sending…" : "Send email"}
+                      </button>
+                    </div>
+                    {outreachNotice && <p className="kit-outreach-notice">{outreachNotice}</p>}
+                    {activeApp.outreach?.length ? (
+                      <ul className="kit-outreach-history">
+                        {activeApp.outreach
+                          .slice(-4)
+                          .reverse()
+                          .map((item) => (
+                            <li key={item.id}>
+                              <span className={`dot ${item.status}`} />
+                              <span className="to">{item.to}</span>
+                              <time>{new Date(item.sentAt).toLocaleString()}</time>
+                              {item.openedAt && (
+                                <span className="flag">
+                                  opened{item.openCount && item.openCount > 1 ? ` ×${item.openCount}` : ""}
+                                </span>
+                              )}
+                              {item.repliedAt ? (
+                                <strong className="replied">replied</strong>
+                              ) : item.status === "sent" ? (
+                                <button
+                                  type="button"
+                                  className="kit-outreach-reply"
+                                  onClick={() => markOutreachReply(item)}
+                                  disabled={outreachBusy}
+                                >
+                                  Mark replied
+                                </button>
+                              ) : (
+                                <strong>{item.status}</strong>
+                              )}
+                            </li>
+                          ))}
+                      </ul>
+                    ) : (
+                      <p className="kit-outreach-notice">
+                        No outreach sent yet.
+                      </p>
+                    )}
                   </div>
                 </>
               ) : (

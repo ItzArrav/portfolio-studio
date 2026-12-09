@@ -111,7 +111,7 @@ export function chatModel(temperature = 0.55) {
     configuration: {
       baseURL: BASE_URL,
       defaultHeaders: {
-        "HTTP-Referer": process.env.PUBLIC_URL || "https://portfolio.myadbloc.duckdns.org",
+        "HTTP-Referer": process.env.PUBLIC_URL || "https://portoflio2277.duckdns.org",
         "X-Title": "Portfolio Studio",
       },
     },
@@ -202,7 +202,7 @@ export const PROFILE_SYSTEM_PROMPT = `You are an elite portfolio strategist and 
 You will receive the raw text of a resume. Turn it into a portfolio content object that is accurate, specific and persuasive.
 
 SPECIALISATION — THIS DRIVES THE WHOLE SITE
-- focus.domain is the single strongest marketable specialisation, one of: "cloud", "ai", "data", "frontend", "backend", "mobile", "design", "security", "product", "fullstack".
+- focus.domain is the single strongest marketable specialisation, one of: "cloud", "ai", "data", "frontend", "backend", "mobile", "design", "security", "product", "fullstack", "general". Use "general" for non-technical resumes.
 - Choose "fullstack" ONLY when frontend and backend are both substantial and no specialisation clearly dominates. A cloud/platform engineer is "cloud"; a designer is "design"; an ML engineer is "ai".
 - focus.label: 2-5 words, e.g. "Cloud & platform engineering", "AI & applied ML", "Product design & interaction".
 - focus.keywords: 4-6 real technologies or practices from the resume that prove this specialisation, most important first.
@@ -416,6 +416,7 @@ const DOMAIN_SIGNALS: Record<Domain, string[]> = {
   security: ["security", "penetration test", "pentest", "owasp", "soc 2", "iso 27001", "zero trust", "encryption", "siem", "incident response", "threat model", "compliance", "devsecops", "vulnerability"],
   product: ["product manager", "product owner", "roadmap", "discovery", "stakeholder", "product strategy", "okr", "user interview", "product lead", "product management"],
   fullstack: [],
+  general: [],
 };
 
 const DOMAIN_STRONG: Partial<Record<Domain, string[]>> = {
@@ -470,7 +471,7 @@ export function detectDomain(text: string, p?: Profile): Domain {
   }
   const ranked = [...DOMAINS].sort((a, b) => scores[b] - scores[a]);
   const best = ranked[0];
-  if (scores[best] < 3) return "fullstack";
+  if (scores[best] < 3) return "general";
   return best;
 }
 
@@ -479,6 +480,8 @@ function applyFocus(p: Profile, text: string, direction?: Domain) {
   let domain: Domain = "fullstack";
   if (direction && DOMAINS.includes(direction)) {
     domain = direction;
+  } else if (detected === "general") {
+    domain = "general";
   } else if (p.focus?.domain && p.focus.domain !== "fullstack") {
     domain = p.focus.domain;
   } else if (detected !== "fullstack") {
@@ -593,6 +596,15 @@ const SKILLS = [
   "TensorFlow", "Pandas", "NumPy", "Figma", "Tailwind CSS", "Vue", "Angular",
   "Flutter", "React Native", "CI/CD", "Terraform", "Kafka", "Supabase", "Firebase",
   "Stripe", "Three.js", "WebGL", "Framer Motion", "Prisma", "SQL", "Git", "Linux",
+  "Supply Chain Management", "Procurement", "Logistics", "Inventory Management",
+  "Demand Planning", "Forecasting", "SAP", "ERP", "Excel", "Power BI", "Tableau",
+  "Stakeholder Management", "Vendor Management", "Negotiation", "Operations Management",
+  "Process Improvement", "Lean", "Six Sigma", "Warehouse Management", "Transportation",
+  "CRM", "Sales", "Marketing", "Accounting", "Finance", "Human Resources", "Recruiting",
+  "Project Management", "Agile", "Scrum", "Jira", "Data Analysis", "Operations",
+  "SEO", "Content Marketing", "Campaign Management", "Google Analytics",
+  "Social Media", "Brand Management", "Email Marketing", "Market Research",
+  "Copywriting", "Business Development", "Customer Success", "Product Management",
 ];
 
 const FIELD_GROUPS: Record<string, string[]> = {
@@ -601,6 +613,7 @@ const FIELD_GROUPS: Record<string, string[]> = {
   "AI / Data": ["LangChain", "LangGraph", "LLM", "RAG", "OpenAI", "Hugging Face", "PyTorch", "TensorFlow", "Pandas", "NumPy"],
   "Cloud / DevOps": ["AWS", "GCP", "Azure", "Docker", "Kubernetes", "CI/CD", "Terraform", "Kafka", "Linux"],
   Product: ["Figma", "Stripe", "Supabase", "Firebase", "Git"],
+  "Business / Operations": ["Supply Chain Management", "Procurement", "Logistics", "Inventory Management", "Demand Planning", "Forecasting", "SAP", "ERP", "Excel", "Power BI", "Stakeholder Management", "Vendor Management", "Negotiation", "Operations Management", "Process Improvement", "Lean", "Six Sigma", "CRM", "Sales", "Marketing", "Accounting", "Finance", "Human Resources", "Project Management", "Agile", "Scrum", "Jira", "Operations", "SEO", "Content Marketing", "Campaign Management", "Google Analytics", "Social Media", "Brand Management", "Email Marketing", "Market Research", "Copywriting", "Business Development", "Customer Success"],
 };
 
 export function heuristicProfile(text: string): Profile {
@@ -929,6 +942,21 @@ export function extractExperienceFromText(
     let role = before;
     let company = "";
     let location = afterParts.join(", ");
+
+    // Handle "Role | Company | Jan 2023 - Present | City" on one line.
+    if (before.includes("|")) {
+      const parts = before
+        .split("|")
+        .map((part) => part.trim())
+        .filter(Boolean);
+      if (parts.length >= 2) {
+        role = parts[0];
+        company = parts[1];
+        if (!location) location = parts.slice(2).join(", ");
+      } else if (parts.length === 1) {
+        role = parts[0];
+      }
+    }
 
     const previous = i > 0 ? lines[i - 1] : "";
     if (previous && !DATE_RANGE_RE.test(previous) && !EXPERIENCE_STOP_RE.test(previous)) {

@@ -4,9 +4,14 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { promisify } from "node:util";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { chatModel, detectDomain, hasLlm, heuristicProfile } from "./rag.js";
+import { googleSerp } from "./hasdata.js";
+import { callLazeeTool, hasLazeeConnection } from "./lazee.js";
+import { loadSeenKeys, markJobsSeen, seenKey } from "./seenJobs.js";
+import { listSkills } from "./skillBank.js";
 import { DOMAIN_LABELS, DOMAIN_STATEMENTS } from "../src/shared/profile.js";
 import type { Domain } from "../src/shared/profile.js";
 import type {
@@ -18,6 +23,7 @@ import type {
   JobSourceName,
   JobSourceStatus,
   MatchedJob,
+  ResumeRoleScan,
 } from "../src/shared/jobs.js";
 
 const execFileAsync = promisify(execFile);
@@ -38,6 +44,12 @@ type Provider = {
 };
 
 const cache = new Map<string, { expires: number; data: unknown }>();
+const MAX_AGE_DAYS = Math.min(90, Math.max(1, Number(process.env.JOB_MAX_AGE_DAYS || 21)));
+const JSEARCH_DATE_POSTED = ["all", "today", "3days", "week", "month"].includes(
+  process.env.JSEARCH_DATE_POSTED || "",
+)
+  ? (process.env.JSEARCH_DATE_POSTED as string)
+  : "month";
 
 async function getJson(url: string): Promise<any> {
   const hit = cache.get(url);
@@ -50,6 +62,17 @@ async function getJson(url: string): Promise<any> {
   const data = await res.json();
   cache.set(url, { expires: Date.now() + 10 * 60 * 1000, data });
   return data;
+}
+
+function errorDetail(parsed: any, raw: string): string {
+  const candidate = parsed?.error ?? parsed?.message ?? parsed?.detail ?? raw;
+  if (typeof candidate === "string") return candidate;
+  if (candidate && typeof candidate === "object") {
+    const nested =
+      candidate.message || candidate.title || candidate.description || candidate.code;
+    return nested ? String(nested) : JSON.stringify(candidate);
+  }
+  return String(candidate ?? raw);
 }
 
 async function postJson(
@@ -74,7 +97,7 @@ async function postJson(
     try {
       const raw = await res.text();
       const parsed = JSON.parse(raw);
-      detail = String(parsed?.error || parsed?.message || parsed?.detail || raw).slice(0, 200);
+      detail = errorDetail(parsed, raw).slice(0, 200);
     } catch {
       /* ignore */
     }
@@ -470,49 +493,6 @@ async function fetchIndeed(profile: JobProfile, prefs: JobPreferences): Promise<
   }
 }
 
-async function fetchJooble(profile: JobProfile, prefs: JobPreferences): Promise<Job[]> {
-  const key = process.env.JOOBLE_API_KEY;
-  if (!key) return [];
-  const keywords = [
-    prefs.roles.split(/[,;/]/)[0] || profile.roles[0] || profile.focusLabel,
-    prefs.keywords,
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .slice(0, 160);
-  const location = (prefs.location || profile.location || "India").slice(0, 120);
-  const cacheKey = `jooble:${keywords.toLowerCase()}:${location.toLowerCase()}`;
-  const cached = cache.get(cacheKey);
-  if (cached && cached.expires > Date.now()) return cached.data as Job[];
-
-  const res = await fetch(`https://jooble.org/api/${encodeURIComponent(key)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": UA },
-    body: JSON.stringify({ keywords, location, page: "1" }),
-    signal: AbortSignal.timeout(16_000),
-  });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  const data = await res.json();
-  const jobs: Job[] = (data.jobs || []).map((j: any) => ({
-    id: jobId(j.link),
-    title: j.title || "",
-    company: j.company || "",
-    location: locationLabel(j.location || location),
-    remote: /remote/i.test(`${j.location} ${j.description}`),
-    salary: j.salary || "",
-    description: stripHtml(String(j.description || "")).slice(0, 6000),
-    url: j.link || "",
-    source: "jooble" as const,
-    sourceLabel: "Jooble",
-    sourceUrl: "https://jooble.org",
-    postedAt: dateIso(j.updated),
-    tags: [j.source].filter(Boolean).slice(0, 5),
-    locationRestrictions: [j.location || location],
-  })).filter((j: Job) => j.title && j.url);
-  cache.set(cacheKey, { expires: Date.now() + 10 * 60 * 1000, data: jobs });
-  return jobs;
-}
-
 async function fetchCareerjet(profile: JobProfile, prefs: JobPreferences): Promise<Job[]> {
   const affid = process.env.CAREERJET_AFFID;
   if (!affid) return [];
@@ -620,7 +600,7 @@ async function fetchNaukri(profile: JobProfile, prefs: JobPreferences): Promise<
     ],
     {
       cwd: NAUKRI_DIR,
-      timeout: 100_000,
+      timeout: 180_000,
       maxBuffer: 20 * 1024 * 1024,
       env: { ...process.env, PYTHONUNBUFFERED: "1" },
     },
@@ -680,7 +660,7 @@ function firstRole(profile: JobProfile, prefs: JobPreferences): string {
     prefs.roles.split(/[,;/]/)[0] ||
     profile.roles[0] ||
     profile.focusLabel ||
-    "software engineer"
+    "professional"
   ).trim();
 }
 
@@ -712,6 +692,391 @@ function friendlyApiError(name: string, error: unknown): Error {
     return new Error(`${name}: request rejected (422). ${message.replace(/^422:?\s*/, "")}`.slice(0, 240));
   }
   return new Error(`${name} ${message}`.slice(0, 240));
+}
+
+/**
+ * LinkedIn has no public jobs API and blocks direct scraping from datacenter
+ * IPs (HTTP 429). We discover LinkedIn job pages through HasData's Google SERP
+ * (`site:linkedin.com/jobs/view`) instead, which returns title/company/location
+ * without touching LinkedIn directly.
+ */
+export async function fetchLinkedIn(profile: JobProfile, prefs: JobPreferences): Promise<Job[]> {
+  if (process.env.LINKEDIN_ENABLED === "false") return [];
+  if (!process.env.HASDATA_API_KEY) return [];
+
+  const role = firstRole(profile, prefs);
+  const location = (prefs.location || profile.location || "").trim();
+  const city = location.split(",")[0]?.replace(/\(.*?\)/g, "").trim() || "";
+  const query = `site:linkedin.com/jobs/view "${role}"${city ? ` ${city}` : ""}`;
+  const country = countryCode(location);
+  const cacheKey = `linkedin:${query.toLowerCase()}:${country}`;
+  const cached = cache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.data as Job[];
+
+  let data: any;
+  try {
+    data = await googleSerp({
+      q: query,
+      gl: country,
+      hl: "en",
+      num: 20,
+      // Google freshness window; defaults to the past week.
+      tbs: process.env.LINKEDIN_SERP_WINDOW || "qdr:w",
+    });
+  } catch (error) {
+    throw new Error(`LinkedIn (HasData SERP): ${(error as Error).message}`);
+  }
+
+  const organic: any[] = Array.isArray(data?.organicResults)
+    ? data.organicResults
+    : Array.isArray(data?.organic_results)
+      ? data.organic_results
+      : [];
+
+  const postedFromText = (text: string): string | null => {
+    const match = text.match(/(\d+)\s+(minute|hour|day|week|month)s?\s+ago/i);
+    if (!match) return null;
+    const amount = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    const ms =
+      unit === "minute"
+        ? 60_000
+        : unit === "hour"
+          ? 3_600_000
+          : unit === "day"
+            ? 86_400_000
+            : unit === "week"
+              ? 7 * 86_400_000
+              : 30 * 86_400_000;
+    return new Date(Date.now() - amount * ms).toISOString();
+  };
+
+  const titleCase = (value: string) =>
+    value.replace(/-/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
+
+  const jobs: Job[] = [];
+  for (const item of organic) {
+    const rawUrl = String(item.link || item.url || "");
+    if (!/linkedin\.com\/jobs\/view\//i.test(rawUrl)) continue;
+
+    let url = rawUrl;
+    try {
+      const parsed = new URL(rawUrl);
+      parsed.search = "";
+      parsed.hash = "";
+      url = parsed.toString();
+    } catch {
+      /* keep the original URL */
+    }
+
+    const snippet = stripHtml(String(item.snippet || item.description || ""));
+    let title = String(item.title || "")
+      .replace(/\s*\|\s*LinkedIn\s*$/i, "")
+      .split("|")[0]
+      .trim();
+    let company = "";
+    let place = "";
+
+    const applied = snippet.match(/Apply for (.+?) at (.+?) in ([^.]+)\./i);
+    if (applied) {
+      title = applied[1].trim() || title;
+      company = applied[2].trim();
+      place = applied[3].trim();
+    } else {
+      const at = title.match(/^(.*?)\s+at\s+(.+?)(?:\s+[—–-]\s+.*)?$/i);
+      if (at) {
+        title = at[1].trim();
+        company = at[2].trim();
+      }
+      const inSnippet = snippet.match(/\bat\s+(.+?)\s+in\s+([^.]+)\./i);
+      if (!company && inSnippet) {
+        company = inSnippet[1].trim();
+        place = inSnippet[2].trim();
+      }
+      if (!place) {
+        const located = snippet.match(
+          /(?:in|Location:)\s*([A-Z][^.]*?(?:India|Karnataka|Maharashtra|Telangana|Tamil Nadu|Delhi|Haryana|Remote)[^.]*)/i,
+        );
+        if (located) place = located[1].trim();
+      }
+    }
+
+    if (!place) {
+      const dashed = title.match(/[—–-]\s*([^—–-]+)$/);
+      if (dashed) place = dashed[1].trim();
+    }
+    if (!company) {
+      const slug = url.match(/\/jobs\/view\/(?:.*-)?at-([a-z0-9-]+?)-\d+/i);
+      if (slug) company = titleCase(slug[1]);
+    }
+
+    const finalLocation = locationLabel(place || location || "India");
+    jobs.push({
+      id: jobId(url),
+      title: title || "LinkedIn role",
+      company: company || "LinkedIn",
+      location: finalLocation,
+      remote: /\bremote\b/i.test(`${finalLocation} ${title}`),
+      salary: "",
+      description: (snippet || title).slice(0, 6000),
+      url,
+      source: "linkedin" as const,
+      sourceLabel: "LinkedIn",
+      sourceUrl: "https://www.linkedin.com/jobs/",
+      postedAt: postedFromText(`${item.title || ""} ${snippet}`),
+      tags: ["LinkedIn"],
+      locationRestrictions: [place, location].filter(Boolean),
+    });
+  }
+
+  cache.set(cacheKey, { expires: Date.now() + 15 * 60 * 1000, data: jobs });
+  return jobs;
+}
+
+function jobSpySafe(value: string): string {
+  return value
+    .replace(/["'`$\\\n\r;&|<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
+
+async function fetchJobSpy(profile: JobProfile, prefs: JobPreferences): Promise<Job[]> {
+  if (process.env.JOBSPY_ENABLED === "false") return [];
+  const url = process.env.JOBSPY_MCP_URL || "http://127.0.0.1:9423/sse";
+  const role = jobSpySafe(firstRole(profile, prefs));
+  const location = jobSpySafe(
+    (prefs.location || profile.location || "India").split(",")[0] || "India",
+  );
+  if (!role) return [];
+
+  const transport = new SSEClientTransport(new URL(url));
+  const client = new Client(
+    { name: "portfolio-job-search", version: "1.0.0" },
+    { capabilities: {} },
+  );
+
+  try {
+    await client.connect(transport);
+    const timeout = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error("JobSpy MCP timed out")), 150_000);
+    });
+    const result = (await Promise.race([
+      client.callTool({
+        name: "search_jobs",
+        arguments: {
+          siteNames: process.env.JOBSPY_SITES || "indeed",
+          searchTerm: role,
+          location,
+          resultsWanted: Math.min(50, Math.max(5, Number(process.env.JOBSPY_RESULTS || 20))),
+          hoursOld: prefs.seniority === "junior" ? 720 : 336,
+          countryIndeed: countryName(location),
+          descriptionFormat: "markdown",
+          linkedinFetchDescription: false,
+          verbose: 0,
+          format: "json",
+          timeout: 140_000,
+        },
+      }),
+      timeout,
+    ])) as any;
+
+    const content = Array.isArray(result?.content) ? result.content[0] : null;
+    if (!content || content.type !== "text") throw new Error("JobSpy MCP returned no text");
+    const payload = JSON.parse(String(content.text || "{}"));
+    const raw = Array.isArray(payload.jobs) ? payload.jobs : [];
+
+    const jobs: Job[] = raw
+      .map((j: any) => {
+        const site = String(j.site || "indeed");
+        const jobUrl = String(j.jobUrl || j.jobUrlDirect || "");
+        const loc =
+          String(j.location || "").trim() ||
+          [j.city, j.state, j.country].filter(Boolean).join(", ");
+        const min = Number(j.minAmount);
+        const max = Number(j.maxAmount);
+        const salaryText =
+          String(j.salary || "").trim() ||
+          (Number.isFinite(min) || Number.isFinite(max)
+            ? [min, max]
+                .filter((n) => Number.isFinite(n))
+                .map((n) => Math.round(n).toLocaleString("en-US"))
+                .join(" – ") + (j.salaryCurrency ? ` ${j.salaryCurrency}` : "")
+            : "");
+        return {
+          id: jobId(jobUrl || `${j.title}-${j.company}-${loc}`),
+          title: String(j.title || j.jobTitle || ""),
+          company: String(j.company || j.companyName || ""),
+          location: locationLabel(loc),
+          remote: Boolean(j.isRemote) || /remote/i.test(loc),
+          salary: salaryText,
+          description: stripHtml(String(j.description || j.jobSummary || "")).slice(0, 6000),
+          url: jobUrl,
+          source: "jobspy" as const,
+          sourceLabel: `JobSpy · ${site}`,
+          sourceUrl: site === "indeed" ? "https://www.indeed.com" : "https://www.linkedin.com/jobs/",
+          postedAt: dateIso(j.datePosted),
+          tags: [site, j.jobType, j.jobLevel].filter(Boolean).slice(0, 5),
+          locationRestrictions: [loc],
+        };
+      })
+      .filter((j: Job) => j.title && j.url);
+
+    return jobs;
+  } catch (error) {
+    throw new Error(`JobSpy: ${(error as Error).message}`.slice(0, 240));
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
+function lazeeRoleFor(value: string): string {
+  const role = value.toLowerCase();
+  if (/\bfront[\s-]?end|react|ui developer|angular|vue\b/.test(role)) return "frontend";
+  if (/\bback[\s-]?end|api developer|node(?:\.js)?|\bjava\b|python|golang|\.net\b/.test(role)) {
+    return "backend";
+  }
+  if (/full[\s-]?stack/.test(role)) return "fullstack";
+  if (/machine learning|\bml\b|\bai\b|artificial intelligence|data scien/.test(role)) return "ai-ml";
+  if (/data engineer|data analyst|analytics engineer|business intelligence|\bbi\b/.test(role)) return "data";
+  if (/devops|sre|site reliability|cloud|platform engineer|infrastructure/.test(role)) return "devops";
+  if (/security|cyber|soc analyst|penetration/.test(role)) return "security";
+  if (/\bqa\b|quality assurance|test engineer|sdet|automation tester/.test(role)) return "qa";
+  if (/mobile|android|ios|flutter|react native/.test(role)) return "mobile";
+  if (/hardware|embedded|firmware|electronics/.test(role)) return "hardware";
+  if (/product manager|product owner|program manager|project manager/.test(role)) return "product";
+  if (/designer|ux|ui\/ux|user experience/.test(role)) return "design";
+  if (/sales|account executive|business development/.test(role)) return "sales";
+  if (/marketing|growth|seo|content/.test(role)) return "marketing";
+  if (/customer success|support engineer|solutions engineer/.test(role)) return "support";
+  if (/software|engineer|developer|architect|tech lead/.test(role)) return "engineering";
+  return "";
+}
+
+function lazeeRegionFor(location: string): string {
+  const value = location.toLowerCase();
+  if (/india|pune|mumbai|bengaluru|bangalore|hyderabad|chennai|delhi|noida|gurgaon|gurugram|kolkata|ahmedabad|jaipur|kochi|coimbatore|indore|chandigarh/.test(value)) {
+    return "india";
+  }
+  if (/united states|\busa\b|\bus\b|new york|san francisco|seattle|austin|boston|chicago|los angeles/.test(value)) {
+    return "us";
+  }
+  if (/united kingdom|\buk\b|london|manchester|edinburgh/.test(value)) return "uk";
+  if (/canada|toronto|vancouver|montreal/.test(value)) return "canada";
+  if (/australia|sydney|melbourne|brisbane|perth|new zealand/.test(value)) return "australia";
+  if (/singapore/.test(value)) return "singapore";
+  if (/japan|tokyo/.test(value)) return "japan";
+  if (/europe|germany|berlin|munich|france|paris|netherlands|amsterdam|spain|madrid|ireland|dublin|poland|warsaw|sweden|stockholm|portugal|lisbon/.test(value)) {
+    return "europe";
+  }
+  if (/dubai|abu dhabi|saudi|riyadh|qatar|doha|middle east/.test(value)) return "middle-east";
+  if (/brazil|mexico|argentina|chile|colombia|latam|latin america/.test(value)) return "latam";
+  if (/asia|hong kong|korea|seoul|taiwan|taipei|malaysia|kuala lumpur|indonesia|jakarta|vietnam|thailand|bangkok/.test(value)) {
+    return "asia";
+  }
+  return "";
+}
+
+function lazeeLevelFor(seniority: JobPreferences["seniority"]): string {
+  if (seniority === "junior") return "entry";
+  if (seniority === "senior") return "senior";
+  if (seniority === "lead") return "staff";
+  return "mid";
+}
+
+async function fetchLazee(profile: JobProfile, prefs: JobPreferences): Promise<Job[]> {
+  if (process.env.LAZEE_ENABLED === "false" || !hasLazeeConnection()) return [];
+
+  const role = firstRole(profile, prefs);
+  const location = prefs.location || profile.location || "";
+  const mappedRole = lazeeRoleFor(role);
+  const args: Record<string, unknown> = {
+    query: role.slice(0, 100),
+    limit: Math.min(25, Math.max(5, Number(process.env.LAZEE_RESULTS || 25))),
+    posted_after: new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10),
+  };
+  if (mappedRole) args.role = [mappedRole];
+  const region = lazeeRegionFor(location);
+  if (region) args.region = [region];
+  if (prefs.seniority !== "auto") args.level = [lazeeLevelFor(prefs.seniority)];
+  if (prefs.remoteOnly || /remote/i.test(location)) args.workplace = ["remote"];
+
+  type LazeePayload = {
+    jobs?: unknown[];
+    data?: unknown[];
+    results?: unknown[];
+    meta?: { calls_remaining?: number; total?: number };
+  };
+  const payload = (await callLazeeTool("search_jobs", args)) as unknown;
+  const objectPayload =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? (payload as LazeePayload)
+      : null;
+  const rows: unknown[] = Array.isArray(payload)
+    ? payload
+    : Array.isArray(objectPayload?.jobs)
+      ? objectPayload.jobs
+      : Array.isArray(objectPayload?.data)
+        ? objectPayload.data
+        : Array.isArray(objectPayload?.results)
+          ? objectPayload.results
+          : [];
+  if (objectPayload?.meta?.calls_remaining != null) {
+    console.log(`[lazee] ${rows.length} jobs · calls remaining ${objectPayload.meta.calls_remaining}`);
+  }
+
+  return rows
+    .map((raw): Job | null => {
+      const row = (raw || {}) as Record<string, unknown>;
+      const title = String(row.title || row.job_title || "").trim();
+      const company = String(row.company || row.company_name || "").trim();
+      const url = String(row.url || row.apply_url || row.job_url || "").trim();
+      if (!title || !url) return null;
+      const loc = String(row.location || "").trim();
+      const workplace = String(row.workplace || "").trim();
+      const roleTag = String(row.role || "").trim();
+      const level = String(row.level || "").trim();
+      const platform = String(row.platform || "").trim();
+      const department = String(row.department || "").trim();
+      const employment = String(row.employment_type || "").trim();
+      const compensation =
+        String(row.compensation || row.salary_text || "").trim() ||
+        salary(
+          Number((row.salary as Record<string, unknown>)?.min) || undefined,
+          Number((row.salary as Record<string, unknown>)?.max) || undefined,
+          String((row.salary as Record<string, unknown>)?.currency || ""),
+          String((row.salary as Record<string, unknown>)?.period || ""),
+        );
+      const description = [
+        `${title} at ${company}.`,
+        loc,
+        roleTag || department,
+        level,
+        employment,
+        compensation,
+        platform ? `Hiring platform: ${platform}.` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+
+      return {
+        id: String(row.id || jobId(url || `${title}-${company}-${loc}`)),
+        title,
+        company,
+        location: locationLabel(loc),
+        remote: workplace.toLowerCase() === "remote" || /remote/i.test(loc),
+        salary: compensation,
+        description,
+        url,
+        source: "lazee" as const,
+        sourceLabel: platform ? `Lazee · ${platform}` : "Lazee.dev",
+        sourceUrl: "https://lazee.dev/careers",
+        postedAt: dateIso(row.posted_at || row.postedAt || row.first_seen_at),
+        tags: [roleTag, level, workplace, platform].filter(Boolean).slice(0, 6),
+        locationRestrictions: [loc].filter(Boolean),
+      };
+    })
+    .filter((job): job is Job => Boolean(job));
 }
 
 async function fetchTheirStack(profile: JobProfile, prefs: JobPreferences): Promise<Job[]> {
@@ -868,174 +1233,6 @@ async function fetchHirebase(profile: JobProfile, prefs: JobPreferences): Promis
   return jobs;
 }
 
-const MANTIKS_BASE = "https://dashboard.mantiks.io/api/v2";
-
-async function mantiksLocations(
-  query: string,
-  key: string,
-  type: "city" | "country",
-): Promise<any[]> {
-  const cacheKey = `mantiks:loc:${type}:${query.toLowerCase()}`;
-  const cached = cache.get(cacheKey);
-  if (cached && cached.expires > Date.now()) return cached.data as any[];
-  const res = await fetch(
-    `${MANTIKS_BASE}/locations/search?query=${encodeURIComponent(query)}&type=${type}`,
-    {
-      headers: { "X-API-KEY": key, Accept: "application/json", "User-Agent": UA },
-      signal: AbortSignal.timeout(15_000),
-    },
-  );
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  const data = await res.json();
-  cache.set(cacheKey, { expires: Date.now() + 24 * 60 * 60 * 1000, data });
-  return data;
-}
-
-async function fetchMantiks(profile: JobProfile, prefs: JobPreferences): Promise<Job[]> {
-  const key = process.env.MANTIKS_API_KEY;
-  if (!key) return [];
-  const role = firstRole(profile, prefs);
-  const location = (prefs.location || profile.location || "").trim();
-  const requestedCities = location
-    .split(",")
-    .map((part) => part.replace(/\(.*?\)/g, "").trim())
-    .filter(Boolean)
-    .slice(0, 3);
-
-  const locations: { id: string; radius: number }[] = [];
-  try {
-    for (const city of requestedCities) {
-      const hits = await mantiksLocations(city, key, "city");
-      const hit = hits.find((l) => l.type === "city") || hits[0];
-      if (hit?.id && !locations.some((l) => l.id === String(hit.id))) {
-        locations.push({ id: String(hit.id), radius: 50 });
-      }
-    }
-    if (!locations.length) {
-      const hits = await mantiksLocations(countryName(location), key, "country");
-      const hit = hits.find((l) => l.type === "country") || hits[0];
-      if (hit?.id) locations.push({ id: String(hit.id), radius: 300 });
-    }
-  } catch (error) {
-    throw friendlyApiError("Mantiks", error);
-  }
-  if (!locations.length) return [];
-
-  const jobConfig = {
-    locations,
-    job_title_query: null,
-    job_title_include: [role],
-    job_title_exclude: [],
-    description_include: [],
-    description_exclude: [],
-    description_query: null,
-    published_date_window_days: prefs.seniority === "junior" ? 30 : 15,
-    volume: { gte: null, lte: null },
-    is_reposting: false,
-    workplace_modes: prefs.remoteOnly ? ["remote"] : null,
-    contract_types_include: null,
-    contract_types_exclude: null,
-    work_time: null,
-    department_ids: null,
-    department_ids_excluded: null,
-    active_for: null,
-  };
-
-  const cacheKey = `mantiks:${JSON.stringify(jobConfig)}`;
-  const cached = cache.get(cacheKey);
-  if (cached && cached.expires > Date.now()) return cached.data as Job[];
-
-  let preview: any[];
-  try {
-    preview = await postJson(
-      `${MANTIKS_BASE}/searches/preview`,
-      {
-        job: jobConfig,
-        company: {
-          size: { gte: null, lte: null },
-          sectors: [],
-          sectors_excluded: [],
-          websites: [],
-          websites_excluded: [],
-          exclude_consulting_recruiting: true,
-          enable_reverse_sourcing: false,
-          reverse_sourcing_min_probability: 70,
-        },
-        people: {
-          has_valid_email: false,
-          allow_missing_people: false,
-          persona_strategy: "best",
-          phone: false,
-          personas_ids: [],
-        },
-      },
-      { "X-API-KEY": key },
-      30_000,
-    );
-  } catch (error) {
-    throw friendlyApiError("Mantiks", error);
-  }
-
-  const maxCompanies = Math.max(1, Number(process.env.MANTIKS_MAX_COMPANIES || 4));
-  const companies = (Array.isArray(preview) ? preview : [])
-    .filter((row: any) => row?.company?.id)
-    .sort((a: any, b: any) => (b.matching_jobs || 0) - (a.matching_jobs || 0))
-    .slice(0, maxCompanies);
-
-  if (!companies.length) return [];
-
-  const responses = await Promise.allSettled(
-    companies.map((row: any) =>
-      postJson(
-        `${MANTIKS_BASE}/companies/${encodeURIComponent(row.company.id)}/jobs`,
-        jobConfig,
-        { "X-API-KEY": key },
-        30_000,
-      ).then((data) => ({ row, data })),
-    ),
-  );
-
-  const jobs: Job[] = [];
-  for (const result of responses) {
-    if (result.status !== "fulfilled") continue;
-    const { row, data } = result.value;
-    for (const j of data.jobs || []) {
-      if (!j?.job_title || !j?.job_url) continue;
-      const loc = j.location
-        ? [j.location.city, j.location.region, j.location.country].filter(Boolean).join(", ")
-        : row.job?.location?.full_name || row.job?.location?.city || "";
-      jobs.push({
-        id: jobId(j.job_url || j.id),
-        title: j.job_title || "",
-        company: row.company?.name || "",
-        location: locationLabel(loc),
-        remote: j.workplace_mode === "remote" || Boolean(j.is_remote),
-        salary: "",
-        description: stripHtml(String(j.description || "")).slice(0, 6000),
-        url: j.job_url,
-        source: "mantiks" as const,
-        sourceLabel: j.job_board ? `Mantiks · ${j.job_board}` : "Mantiks",
-        sourceUrl: "https://mantiks.io",
-        postedAt: dateIso(j.published_date),
-        level: providerLevel(j.seniority_level),
-        tags: [
-          ...((j.tech_stack as string[]) || []).slice(0, 5),
-          ...((j.contract_types as string[]) || []),
-        ]
-          .filter(Boolean)
-          .slice(0, 8),
-        experience: experienceLabel(j.experience_years_min, null),
-        experienceMin: j.experience_years_min ?? null,
-        experienceMax: null,
-        locationRestrictions: loc ? [loc] : [],
-      });
-    }
-  }
-
-  cache.set(cacheKey, { expires: Date.now() + 10 * 60 * 1000, data: jobs });
-  return jobs;
-}
-
 function searchQuery(profile: JobProfile, prefs: JobPreferences): string {
   return [
     prefs.roles || profile.roles.slice(0, 2).join(" "),
@@ -1083,9 +1280,10 @@ async function fetchJSearch(profile: JobProfile, prefs: JobPreferences): Promise
   // JSearch is published on RapidAPI and, directly, by OpenWeb Ninja.
   // OpenWeb Ninja keys start with "ak_" and use the api.openwebninja.com host.
   const direct = /^ak_/.test(key);
+  const pages = Math.min(10, Math.max(1, Number(process.env.JSEARCH_PAGES || 3)));
   const url = direct
-    ? `https://api.openwebninja.com/jsearch/search-v2?query=${encodeURIComponent(query)}&country=${country}&page=1&num_pages=2&date_posted=all`
-    : `https://jsearch.p.rapidapi.com/search-v2?query=${encodeURIComponent(query)}&country=${country}&page=1&num_pages=2&date_posted=all`;
+    ? `https://api.openwebninja.com/jsearch/search-v2?query=${encodeURIComponent(query)}&country=${country}&page=1&num_pages=${pages}&date_posted=${JSEARCH_DATE_POSTED}`
+    : `https://jsearch.p.rapidapi.com/search-v2?query=${encodeURIComponent(query)}&country=${country}&page=1&num_pages=${pages}&date_posted=${JSEARCH_DATE_POSTED}`;
   const headers: Record<string, string> = direct
     ? { "x-api-key": key, Accept: "application/json" }
     : {
@@ -1218,11 +1416,15 @@ const PROVIDERS: Provider[] = [
   { source: "weworkremotely", label: "We Work Remotely", sourceUrl: "https://weworkremotely.com", fetch: fetchWwr },
   { source: "workingnomads", label: "Working Nomads", sourceUrl: "https://www.workingnomads.com", fetch: fetchWorkingNomads },
   { source: "naukri", label: "Naukri", sourceUrl: "https://www.naukri.com", fetch: fetchNaukri },
+  { source: "linkedin", label: "LinkedIn", sourceUrl: "https://www.linkedin.com/jobs/", fetch: fetchLinkedIn },
+  ...(process.env.JOBSPY_ENABLED !== "false"
+    ? [{ source: "jobspy" as const, label: "JobSpy (Indeed)", sourceUrl: "https://github.com/Bunsly/JobSpy", fetch: fetchJobSpy }]
+    : []),
+  ...(process.env.LAZEE_ENABLED !== "false"
+    ? [{ source: "lazee" as const, label: "Lazee.dev", sourceUrl: "https://lazee.dev/careers", fetch: fetchLazee }]
+    : []),
   ...(process.env.HASDATA_API_KEY
     ? [{ source: "indeed" as const, label: "Indeed (HasData)", sourceUrl: "https://www.indeed.com", fetch: fetchIndeed }]
-    : []),
-  ...(process.env.JOOBLE_API_KEY
-    ? [{ source: "jooble" as const, label: "Jooble", sourceUrl: "https://jooble.org", fetch: fetchJooble }]
     : []),
   ...(process.env.CAREERJET_AFFID
     ? [{ source: "careerjet" as const, label: "Careerjet", sourceUrl: "https://www.careerjet.co.in", fetch: fetchCareerjet }]
@@ -1233,11 +1435,8 @@ const PROVIDERS: Provider[] = [
   ...(process.env.SERPAPI_KEY
     ? [{ source: "serpapi" as const, label: "SerpAPI (Google Jobs)", sourceUrl: "https://serpapi.com", fetch: fetchSerpApi }]
     : []),
-  ...(process.env.THEIRSTACK_API_KEY
+  ...(process.env.THEIRSTACK_ENABLED !== "false" && process.env.THEIRSTACK_API_KEY
     ? [{ source: "theirstack" as const, label: "TheirStack", sourceUrl: "https://theirstack.com", fetch: fetchTheirStack }]
-    : []),
-  ...(process.env.MANTIKS_API_KEY
-    ? [{ source: "mantiks" as const, label: "Mantiks", sourceUrl: "https://mantiks.io", fetch: fetchMantiks }]
     : []),
   ...(process.env.HIREBASE_API_KEY
     ? [{ source: "hirebase" as const, label: "Hirebase", sourceUrl: "https://www.hirebase.org", fetch: fetchHirebase }]
@@ -1259,6 +1458,7 @@ const DOMAIN_SEARCH: Record<Domain, string[]> = {
   security: ["security", "cyber", "iam", "soc", "threat", "compliance", "devsecops", "zero trust", "vulnerability"],
   product: ["product manager", "product", "roadmap", "discovery", "strategy", "stakeholder"],
   fullstack: ["full-stack", "full stack", "react", "node", "typescript", "python", "api", "postgresql"],
+  general: [],
 };
 
 const TECH_TERMS = [
@@ -1282,13 +1482,18 @@ function deriveSeniority(years: number, titles: string[], requested?: string): J
   return "junior";
 }
 
-function buildProfile(resumeText: string, prefs: JobPreferences): JobProfile {
+export function buildProfile(resumeText: string, prefs: JobPreferences): JobProfile {
   const p = heuristicProfile(resumeText);
   const domain = detectDomain(resumeText, p);
+  const sectionHeading =
+    /^(core skills|technical skills|professional summary|summary|experience|work experience|education|projects|certifications|contact)\b/i;
   const realExperience = p.experience.filter(
     (e) =>
-      !/^(experience|education|projects|skills|certifications)$/i.test(e.company.trim()) &&
-      !/^(experience|education|projects|skills|certifications)$/i.test(e.role.trim()),
+      !sectionHeading.test(e.company.trim()) &&
+      !sectionHeading.test(e.role.trim()) &&
+      !/\b(pvt|ltd|limited|inc|corp|corporation|solutions|technologies)\b/i.test(
+        e.role.trim(),
+      ),
   );
   const expYears = realExperience.flatMap((e) =>
     [...e.period.matchAll(/(?:19|20)\d{2}/g)].map((m) => Number(m[0])),
@@ -1313,20 +1518,50 @@ function buildProfile(resumeText: string, prefs: JobPreferences): JobProfile {
   const experienceRoles = realExperience
     .map((e) => e.role.split(/[—–]/).pop()?.trim() || e.role)
     .filter(Boolean);
-  const roles = [
-    ...new Set([
-      ...(prefs.internshipsOnly ? ["internship", "intern", "trainee"] : []),
-      ...requestedRoles,
-      ...p.roles,
-      ...experienceRoles,
-    ]),
-  ]
-    .filter(Boolean)
-    .slice(0, 8);
+  const sectionWord =
+    /^(summary|professional summary|profile|about|experience|work experience|education|skills|projects|certifications|contact)\b/i;
+  const nonRoleLine =
+    /^(resume|curriculum vitae|cv|address|contact|email|phone|mobile|linkedin|github|portfolio|name|location|personal details|declaration|references)\b/i;
+  const addressLine =
+    /^(vill|village|house|flat|street|road|district|tehsil|teh|post|po|pin|address|location)\b/i;
+  const roleWord =
+    /(manager|analyst|engineer|developer|specialist|consultant|lead|leader|assistant|supervisor|associate|executive|coordinator|officer|designer|architect|director|intern|trainee|scientist|accountant|recruiter|marketer|sales|operations|supply|procurement|logistics|finance|human resources|hr|technician|operator|clerk|driver|representative|agent|administrator|teacher|nurse|lawyer|legal|writer|editor|researcher)\b/i;
+  const headlineRoles = resumeText
+    .split("\n")
+    .map((line) => line.trim())
+    .slice(0, 12)
+    .map((line) => line.split(/[|·—–]/)[0].trim())
+    .filter(
+      (line) =>
+        line.length >= 3 &&
+        line.length <= 70 &&
+        !/@|https?:\/\/|www\.|\+?\d[\d\s().-]{7,}/i.test(line) &&
+        !sectionWord.test(line) &&
+        !nonRoleLine.test(line) &&
+        !addressLine.test(line) &&
+        !/^[•●▪‣\-–—]/.test(line) &&
+        !/\d{3,}/.test(line) &&
+        !/\b(pvt|ltd|limited|inc|corp|corporation|solutions|technologies)\b/i.test(line) &&
+        roleWord.test(line) &&
+        line !== p.identity.name,
+    )
+    .filter((line) => line.split(/\s+/).length <= 8)
+    .slice(0, 3);
+  const requestedAndReal = [
+    ...(prefs.internshipsOnly ? ["internship", "intern", "trainee"] : []),
+    ...requestedRoles,
+    ...(domain === "general" ? [] : p.roles),
+    ...experienceRoles,
+    ...headlineRoles,
+  ];
+  const roles = [...new Set(requestedAndReal)].filter(Boolean).slice(0, 8);
   const genericHeadline = /^[\w+#./ ]+ \/ [\w+#./ ]+ engineer$/i.test(p.identity.headline);
-  const headline = genericHeadline
-    ? `${DOMAIN_LABELS[domain].replace(/ engineering$/, "")} engineer`
-    : p.identity.headline;
+  const headline =
+    domain === "general"
+      ? headlineRoles[0] || "Professional"
+      : genericHeadline
+        ? `${DOMAIN_LABELS[domain].replace(/ engineering$/, "")} engineer`
+        : p.identity.headline;
   const titleName =
     p.identity.name === p.identity.name.toUpperCase()
       ? p.identity.name
@@ -1348,6 +1583,311 @@ function buildProfile(resumeText: string, prefs: JobPreferences): JobProfile {
     years,
     seniority: deriveSeniority(years, roles, prefs.seniority),
     summary: p.identity.summary.slice(0, 420),
+  };
+}
+
+const SCAN_PREFS: JobPreferences = {
+  roles: "",
+  location: "",
+  remoteOnly: false,
+  includeWorldwide: true,
+  seniority: "auto",
+  keywords: "",
+  internshipsOnly: false,
+};
+
+const ROLE_SUGGESTION_WORD =
+  /(manager|analyst|engineer|developer|specialist|consultant|lead|associate|executive|coordinator|officer|designer|architect|director|intern|trainee|scientist|accountant|recruiter|marketer|marketing|sales|operations|supply|procurement|logistics|finance|human resources|hr|teacher|nurse|lawyer|legal|writer|editor|researcher|technician|supervisor|assistant|administrator|banker|auditor|compliance|quality|production|maintenance|pharmacist|doctor|professor|trainer|chef|hospitality|customer service|support|devops|sre|platform|security|network|frontend|backend|fullstack|full-stack|qa|operator|co-?ordinator|co-?ordinate)\b/i;
+
+const ROLE_FAMILIES: Array<{
+  test: RegExp;
+  primary: string;
+  variants: string[];
+}> = [
+  {
+    test: /\b(?:devops|sre|site reliability|infrastructure|kubernetes|docker|terraform)\b/i,
+    primary: "DevOps",
+    variants: ["DevOps Engineer", "Cloud Engineer", "Platform Engineer", "Site Reliability Engineer"],
+  },
+  {
+    test: /\b(?:cloud|aws|azure|gcp|platform engineer)\b/i,
+    primary: "Cloud Engineer",
+    variants: ["DevOps", "Platform Engineer", "Cloud Support Engineer", "Infrastructure Engineer"],
+  },
+  {
+    test: /\b(?:system engineer|system admin|it support|desktop support|application support|technical support)\b/i,
+    primary: "System Engineer",
+    variants: ["IT Support Engineer", "Application Support Engineer", "Cloud Engineer", "DevOps"],
+  },
+  {
+    test: /\b(?:frontend|front-end|react|angular|vue|ui developer)\b/i,
+    primary: "Frontend Engineer",
+    variants: ["React Developer", "UI Developer", "Full Stack Developer", "Software Engineer"],
+  },
+  {
+    test: /\b(?:backend|back-end|api developer|node|java|python|golang)\b/i,
+    primary: "Backend Engineer",
+    variants: ["Software Engineer", "API Developer", "Full Stack Developer", "Application Developer"],
+  },
+  {
+    test: /\b(?:fullstack|full-stack|full stack)\b/i,
+    primary: "Full Stack Developer",
+    variants: ["Frontend Engineer", "Backend Engineer", "Software Engineer", "Application Developer"],
+  },
+  {
+    test: /\b(?:qa|quality assurance|test engineer|sdet|automation test)\b/i,
+    primary: "QA Engineer",
+    variants: ["Test Engineer", "Automation Tester", "SDET", "QA Analyst"],
+  },
+  {
+    test: /\b(?:security|cyber|soc|penetration|iam)\b/i,
+    primary: "Security Engineer",
+    variants: ["Cybersecurity Analyst", "SOC Analyst", "Cloud Security Engineer", "Security Analyst"],
+  },
+  {
+    test: /\b(?:data engineer|data analyst|analytics|business intelligence|\bbi\b|sql)\b/i,
+    primary: "Data Analyst",
+    variants: ["Data Engineer", "Analytics Engineer", "Business Intelligence Analyst", "Reporting Analyst"],
+  },
+  {
+    test: /\b(?:machine learning|\bml\b|\bai\b|artificial intelligence|data scien|genai|llm)\b/i,
+    primary: "AI/ML Engineer",
+    variants: ["Machine Learning Engineer", "Data Scientist", "GenAI Engineer", "AI Engineer"],
+  },
+  {
+    test: /\b(?:software engineer|software developer|application developer|programmer)\b/i,
+    primary: "Software Engineer",
+    variants: ["Software Developer", "Backend Engineer", "Full Stack Developer", "Application Developer"],
+  },
+  {
+    test: /\b(?:developer|programmer)\b/i,
+    primary: "Software Engineer",
+    variants: ["Software Developer", "Application Developer", "Backend Engineer", "Frontend Engineer"],
+  },
+  {
+    test: /\b(?:data entry|back office|mis)\b/i,
+    primary: "Data Entry Operator",
+    variants: ["MIS Executive", "Back Office Executive", "Operations Executive", "Reporting Analyst"],
+  },
+  {
+    test: /\b(?:product manager|product owner|product analyst|\bproduct\b)\b/i,
+    primary: "Product Manager",
+    variants: ["Product Owner", "Product Analyst", "Associate Product Manager", "Product Executive"],
+  },
+  {
+    test: /\b(?:project manager|program manager|delivery manager|scrum master|project coordinator)\b/i,
+    primary: "Project Manager",
+    variants: ["Program Manager", "Delivery Manager", "Scrum Master", "Project Coordinator"],
+  },
+  {
+    test: /\b(?:designer|ux|ui\/ux|user experience)\b/i,
+    primary: "Product Designer",
+    variants: ["UX Designer", "UI Designer", "UX Researcher", "Visual Designer"],
+  },
+  {
+    test: /\b(?:sales|account executive|business development)\b/i,
+    primary: "Sales",
+    variants: ["Sales Executive", "Account Executive", "Business Development Executive", "Sales Manager"],
+  },
+  {
+    test: /\b(?:marketing|growth|seo|content)\b/i,
+    primary: "Marketing",
+    variants: ["Marketing Executive", "Digital Marketing Specialist", "Growth Marketer", "Content Strategist"],
+  },
+  {
+    test: /\b(?:procurement|purchase|vendor management|sourcing)\b/i,
+    primary: "Procurement",
+    variants: ["Procurement Analyst", "Supply Chain Executive", "Vendor Management Analyst", "Sourcing Specialist"],
+  },
+  {
+    test: /\b(?:supply chain|logistics|warehouse|last mile|delivery operations|sorting|pickup|pick-up|dispatch)\b/i,
+    primary: "Supply Chain",
+    variants: ["Supply Chain Executive", "Procurement Analyst", "Logistics Coordinator", "Operations Executive"],
+  },
+  {
+    test: /\b(?:team leader|team lead|supervisor|shift)\b/i,
+    primary: "Team Leader",
+    variants: ["Operations Executive", "Shift Supervisor", "Process Associate", "Last Mile Operations"],
+  },
+  {
+    test: /\b(?:operations|process associate)\b/i,
+    primary: "Operations",
+    variants: ["Operations Executive", "Operations Manager", "Team Leader", "Process Associate", "Last Mile Operations"],
+  },
+  {
+    test: /\b(?:finance|account|audit|tax)\b/i,
+    primary: "Finance",
+    variants: ["Finance Analyst", "Accountant", "Audit Associate", "Financial Analyst"],
+  },
+  {
+    test: /\b(?:human resources|recruit|talent|hr)\b/i,
+    primary: "HR",
+    variants: ["HR Executive", "Recruiter", "Talent Acquisition Specialist", "HR Generalist"],
+  },
+  {
+    test: /\b(?:customer support|customer success|support engineer|service desk)\b/i,
+    primary: "Customer Support",
+    variants: ["Customer Support Executive", "Customer Success Associate", "Support Engineer", "Service Desk Analyst"],
+  },
+  {
+    test: /\b(?:teacher|tutor|professor|trainer)\b/i,
+    primary: "Teacher",
+    variants: ["Tutor", "Trainer", "Academic Coordinator", "Education Counselor"],
+  },
+  {
+    test: /\b(?:nurse|doctor|pharmac|health|clinical)\b/i,
+    primary: "Healthcare",
+    variants: ["Staff Nurse", "Healthcare Associate", "Pharmacist", "Clinical Coordinator"],
+  },
+  {
+    test: /\b(?:analyst)\b/i,
+    primary: "Analyst",
+    variants: ["Business Analyst", "Data Analyst", "Operations Analyst", "Reporting Analyst"],
+  },
+];
+
+const ROLE_LEVEL_SUFFIX =
+  /\b(?:manager|head|director|supervisor|intern|trainee|junior|assistant|team leader|team lead|lead)\b/i;
+
+const ROLE_LOCATION_SUFFIX =
+  /\s+(?:bengaluru|bangalore|hyderabad|pune|mumbai|delhi|noida|gurgaon|gurugram|chennai|kolkata|ahmedabad|jaipur|kochi|coimbatore|indore|chandigarh|new york|san francisco|seattle|austin|boston|london|toronto|vancouver|sydney|melbourne|singapore|dubai)\b.*$/i;
+
+function cleanSuggestedRole(value: string): string {
+  return value
+    .replace(/^[•●▪‣\-–—\s]+/, "")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(
+      /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s*\d{4}.*$/i,
+      "",
+    )
+    .replace(/\b(?:19|20)\d{2}\b.*$/, "")
+    .replace(ROLE_LOCATION_SUFFIX, "")
+    .replace(/\s+/g, " ")
+    .replace(/[.,;:]+$/, "")
+    .trim();
+}
+
+function roleCandidate(value: string): string | null {
+  const role = cleanSuggestedRole(value);
+  if (!role || role.length < 3 || role.length > 60) return null;
+  if (role.split(/\s+/).length > 5) return null;
+  if (role.includes(",") || role.includes("|")) return null;
+  if (/@|https?:\/\/|www\.|\d{5,}/i.test(role)) return null;
+  if (/^[a-z]/.test(role) && !/^(?:iOS|eCommerce|mHealth|eLearning)\b/.test(role)) {
+    return null;
+  }
+  if (
+    /^(?:smooth|ensuring|managed|managing|assisted|supporting|supported|helped|helping|responsible|improving|adept|skilled|committed|results|strong|excellent|proven|knowledge|ability|using|with|and|for|the|daily|weekly|monthly|various|multiple)\b/i.test(
+      role,
+    )
+  ) {
+    return null;
+  }
+  if (/\b(?:with|years?|experience|responsibilities|skills?|present|current)\b/i.test(role)) {
+    return null;
+  }
+  if (/^(professional|problem solver|team player|resume|curriculum vitae)$/i.test(role)) {
+    return null;
+  }
+  if (/\bmanagement$/i.test(role)) return null;
+  if (/\boperations$/i.test(role) && role.split(/\s+/).length > 1) return null;
+  if (/\b(?:pvt|ltd|limited|inc|corp|corporation|solutions|technologies)\b$/i.test(role)) {
+    return null;
+  }
+  if (!ROLE_SUGGESTION_WORD.test(role)) return null;
+  return role;
+}
+
+function splitRoleLine(line: string): string[] {
+  const cleaned = line.replace(/^[•●▪‣\-–—\s]+/, "").trim();
+  if (!cleaned) return [];
+  const parts = cleaned
+    .split(/\s+(?:[|·—–]|[-–—])\s+|\s*\|\s*|\s*·\s*|\s+(?:at|@)\s+/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length ? parts : [cleaned];
+}
+
+function roleSuggestions(profile: JobProfile, resumeText: string): string[] {
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  const add = (value: string) => {
+    const role = roleCandidate(value);
+    if (!role) return;
+    const key = role.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(role);
+  };
+
+  // Read role-like lines first, especially headline and experience lines.
+  for (const line of resumeText.split("\n")) {
+    const rolePart = splitRoleLine(line)
+      .filter((part) => roleCandidate(part))
+      .sort((a, b) => b.split(/\s+/).length - a.split(/\s+/).length)[0];
+    if (rolePart) add(rolePart);
+  }
+  for (const raw of [profile.headline, ...profile.roles]) add(String(raw || ""));
+
+  // Prefer titles that appear in the resume itself, then expand each into
+  // related role types (for example, "DevOps Manager" -> "DevOps").
+  const text = resumeText.toLowerCase();
+  const grounded = candidates.filter((role) => text.includes(role.toLowerCase()));
+  const fallback = candidates.filter((role) => !grounded.includes(role));
+  const ordered = grounded.length >= 2 ? grounded : [...grounded, ...fallback];
+
+  const out: string[] = [];
+  const outSeen = new Set<string>();
+  const addOut = (value: string) => {
+    const role = value.trim();
+    if (!role) return;
+    const key = role.toLowerCase();
+    if (outSeen.has(key)) return;
+    outSeen.add(key);
+    out.push(role);
+  };
+
+  // Keep one grounded/normalized role per experience entry first, so real
+  // roles are not crowded out by variants.
+  for (const role of ordered) {
+    const family = ROLE_FAMILIES.find((item) => item.test.test(role));
+    addOut(family && ROLE_LEVEL_SUFFIX.test(role) ? family.primary : role);
+    if (out.length >= 6) break;
+  }
+
+  // Then fill the remaining slots with related role types.
+  for (const role of ordered) {
+    const family = ROLE_FAMILIES.find((item) => item.test.test(role));
+    if (!family) continue;
+    addOut(family.primary);
+    for (const variant of family.variants) addOut(variant);
+    if (out.length >= 6) break;
+  }
+
+  // If the resume is sparse, still offer a few families found near the top.
+  if (out.length < 3) {
+    const head = resumeText.split("\n").slice(0, 20).join(" ");
+    for (const family of ROLE_FAMILIES) {
+      if (!family.test.test(head)) continue;
+      addOut(family.primary);
+      for (const variant of family.variants) addOut(variant);
+      if (out.length >= 6) break;
+    }
+  }
+
+  return out.slice(0, 6);
+}
+
+export function scanResume(resumeText: string): ResumeRoleScan {
+  const profile = buildProfile(resumeText, SCAN_PREFS);
+  return {
+    name: profile.name,
+    headline: profile.headline,
+    location: profile.location,
+    focusLabel: profile.focusLabel,
+    years: profile.years,
+    seniority: profile.seniority,
+    roles: roleSuggestions(profile, resumeText),
   };
 }
 
@@ -1448,6 +1988,16 @@ function seniorityEligible(job: Job, profile: JobProfile, prefs: JobPreferences)
   const title = job.title.toLowerCase();
   const highTitle = /senior|lead|principal|staff|architect|manager|director|head|\bvp\b|chief/.test(title);
 
+  // Non-technical careers often use "Manager" for mid-level roles. Do not
+  // apply the engineering IC seniority ladder to them.
+  if (profile.focus === "general") {
+    if (wanted === "junior" && highTitle) return false;
+    if (wanted === "mid" && /principal|staff|director|head|\bvp\b|chief/.test(title)) return false;
+    if (wanted === "senior" && /intern|trainee|graduate|junior/.test(title)) return false;
+    if (exp.min !== null && exp.min > Math.max(8, (Number(profile.years) || 0) + 6)) return false;
+    return true;
+  }
+
   if (wanted === "junior") {
     if (level === "mid" || level === "senior" || level === "lead") return false;
     if (highTitle) return false;
@@ -1514,22 +2064,28 @@ function locationEligible(job: Job, prefs: JobPreferences, profileLocation: stri
   return false;
 }
 
-function scoreJob(
+export function scoreJob(
   job: Job,
   profile: JobProfile,
   prefs: JobPreferences,
   resumeText: string,
+  extraSkills: string[] = [],
 ): MatchedJob | null {
   const blob = normalize(
     `${job.title} ${job.company} ${job.tags.join(" ")} ${job.description}`,
   );
   const title = normalize(job.title);
-  const skills = profile.skills.map((s) => s.toLowerCase());
+  // Extra skills are user-confirmed, used for scoring/gaps only. They are not
+  // added to matchedSkills, resume text, cover letters or ATS output.
+  const extras = [...new Set(extraSkills.map((s) => s.trim()).filter(Boolean))];
   const focusTerms = DOMAIN_SEARCH[profile.focus as Domain] || [];
   const GENERIC_TITLE_WORDS = new Set([
     "engineer", "developer", "specialist", "senior", "junior", "lead", "architect",
     "manager", "consultant", "analyst", "the", "and", "for", "with", "product",
     "software", "systems", "solutions",
+    // Level/eligibility words are not role signals; seniority is scored separately.
+    "intern", "internship", "trainee", "apprentice", "fresher", "freshers",
+    "graduate", "entry", "support", "customer",
   ]);
   const roleTerms = profile.roles
     .flatMap((r) => r.toLowerCase().split(/\s+/))
@@ -1540,13 +2096,45 @@ function scoreJob(
     );
 
   const matchedSkills = profile.skills.filter((s) => hasTerm(blob, s)).slice(0, 8);
+  const extraMatched = extras.filter((s) => hasTerm(blob, s));
+  const skillHits = matchedSkills.length + extraMatched.length;
   const focusHits = focusTerms.filter((t) => hasTerm(blob, t));
-  const titleHits = [...new Set([...focusTerms, ...roleTerms])].filter((t) =>
-    hasTerm(title, t),
+  const skillTitleHits = profile.skills.filter((skill) => hasTerm(title, skill));
+  const titleHits = [...new Set([...focusTerms, ...roleTerms, ...skillTitleHits])].filter(
+    (t) => hasTerm(title, t),
   );
 
-  if (!matchedSkills.length && !focusHits.length && !titleHits.length) return null;
-  if (titleHits.length === 0 && matchedSkills.length < 2) return null;
+  if (!skillHits && !focusHits.length && !titleHits.length) return null;
+  if (profile.focus === "general" && titleHits.length === 0 && skillHits < 3) {
+    return null;
+  }
+  if (titleHits.length === 0 && skillHits < 2) return null;
+
+  // Non-technical profiles should never receive software/IT engineering roles,
+  // even when a generic skill like "Operations" or "SQL" appears in the title.
+  if (
+    profile.focus === "general" &&
+    /\b(software|backend|back-end|frontend|front-end|full[- ]stack|cloud|devops|sre|site reliability|developer|program engineer|it services|data engineer|machine learning|ml engineer|ai engineer|platform engineer|security engineer|technical program manager)\b/i.test(
+      job.title,
+    )
+  ) {
+    return null;
+  }
+
+  // A technical search should not surface civil/mechanical/finance/support roles
+  // just because a generic word (fresher, intern, support) appeared in the title.
+  const TECHNICAL_FOCUS = new Set([
+    "cloud", "backend", "frontend", "fullstack", "data", "ai", "mobile", "security",
+  ]);
+  const OFF_DOMAIN_TITLE =
+    /civil|mechanical|electrical|electronics|chemical|structural|hvac|plumbing|fire fighting|accounting|accounts payable|banking|banker|bank |voice process|customer (support|service)|back office|data entry|telecaller|pharmac|clinical|regulatory affair/i;
+  if (
+    TECHNICAL_FOCUS.has(profile.focus) &&
+    titleHits.length === 0 &&
+    OFF_DOMAIN_TITLE.test(job.title)
+  ) {
+    return null;
+  }
   if (
     /sales|account executive|customer success|recruiter|talent acquisition|nurse|driver|warehouse/i.test(
       job.title,
@@ -1570,10 +2158,21 @@ function scoreJob(
   }
 
   const age = daysAgo(job.postedAt);
-  if (age !== null && age > 75) return null;
+  if (age !== null && age > MAX_AGE_DAYS) return null;
+
+  // Drop obviously stale hiring drives ("Off Campus Drive 2023") even when the
+  // provider does not return a posted date.
+  const titleYear = job.title.match(/\b(20\d{2})\b/);
+  if (
+    titleYear &&
+    Number(titleYear[1]) <= new Date().getUTCFullYear() - 2 &&
+    /drive|hiring|walk-?in|opening|vacancy|recruit|off campus|batch/i.test(job.title)
+  ) {
+    return null;
+  }
 
   let score = 28;
-  score += Math.min(32, matchedSkills.length * 4);
+  score += Math.min(32, skillHits * 4);
   score += Math.min(24, titleHits.length * 8);
   score += Math.min(10, focusHits.length * 2);
   if (job.remote) score += 4;
@@ -1600,13 +2199,22 @@ function scoreJob(
   ) {
     score -= 15;
   }
-  if (age !== null && age <= 7) score += 4;
+  if (age !== null) {
+    if (age <= 1) score += 10;
+    else if (age <= 3) score += 8;
+    else if (age <= 7) score += 4;
+    else if (age > 14) score -= 8;
+  } else {
+    // Unknown dates are kept but ranked slightly below confirmed-fresh roles.
+    score -= 2;
+  }
 
   const match = Math.max(30, Math.min(99, Math.round(score)));
   const missing = TECH_TERMS.filter(
     (term) =>
       hasTerm(blob, term) &&
       !profile.skills.some((s) => s.toLowerCase() === term.toLowerCase()) &&
+      !extras.some((s) => s.toLowerCase() === term.toLowerCase()) &&
       !hasTerm(normalize(resumeText), term),
   ).slice(0, 4);
 
@@ -1635,6 +2243,7 @@ function scoreJob(
 export async function searchJobs(
   resumeText: string,
   prefsInput: Partial<JobPreferences>,
+  options: { owner?: string; includeSeen?: boolean } = {},
 ): Promise<JobSearchResult & { run: JobRun }> {
   const started = Date.now();
   const prefs: JobPreferences = {
@@ -1647,6 +2256,11 @@ export async function searchJobs(
     internshipsOnly: prefsInput.internshipsOnly === true,
   };
   const profile = buildProfile(resumeText, prefs);
+  const extraSkills = options.owner ? await listSkills(options.owner) : [];
+  const seenKeys =
+    options.owner && !options.includeSeen
+      ? await loadSeenKeys(options.owner)
+      : null;
 
   const results = await Promise.allSettled(
     PROVIDERS.map(async (provider) => {
@@ -1686,7 +2300,7 @@ export async function searchJobs(
     const key = `${normalize(job.company)}|${normalize(job.title)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const match = scoreJob(job, profile, prefs, resumeText);
+    const match = scoreJob(job, profile, prefs, resumeText, extraSkills);
     if (match) scored.push(match);
   }
 
@@ -1695,9 +2309,60 @@ export async function searchJobs(
     return (b.postedAt || "").localeCompare(a.postedAt || "");
   });
 
-  let jobs = scored.filter((j) => j.match >= 48).slice(0, 30);
+  const byScore = (a: MatchedJob, b: MatchedJob) => {
+    if (b.match !== a.match) return b.match - a.match;
+    return (b.postedAt || "").localeCompare(a.postedAt || "");
+  };
+
+  const matchFloor = Math.min(90, Math.max(0, Number(process.env.JOB_MATCH_FLOOR || 48)));
+  const shortlistLimit = Math.min(
+    60,
+    Math.max(10, Number(process.env.JOB_SHORTLIST_LIMIT || 40)),
+  );
+
+  const seenHidden = seenKeys
+    ? scored.filter((j) => j.match >= matchFloor && seenKeys.has(seenKey(j))).length
+    : 0;
+  const pool = seenKeys
+    ? scored.filter((j) => !seenKeys.has(seenKey(j)))
+    : scored;
+
+  let jobs = pool
+    .filter((j) => j.match >= matchFloor)
+    .slice()
+    .sort(byScore)
+    .slice(0, shortlistLimit);
   if (jobs.length < 8) {
-    jobs = scored.slice(0, 12);
+    jobs = pool.slice().sort(byScore).slice(0, 12);
+  }
+
+  // LinkedIn results only expose short SERP snippets, so they rarely outrank
+  // sources with full descriptions. Reserve a few slots so LinkedIn roles are
+  // never silently dropped from the shortlist.
+  const linkedinQuota = Math.min(
+    15,
+    Math.max(0, Number(process.env.LINKEDIN_SHORTLIST_QUOTA ?? 10) || 0),
+  );
+  if (linkedinQuota > 0) {
+    const linkedin = pool
+      .filter((j) => j.source === "linkedin" && j.match >= matchFloor)
+      .sort(byScore)
+      .slice(0, linkedinQuota);
+    if (linkedin.length) {
+      const linkedinIds = new Set(linkedin.map((j) => j.id));
+      const others = jobs
+        .filter((j) => !linkedinIds.has(j.id))
+        .slice(0, Math.max(0, shortlistLimit - linkedin.length));
+      jobs = [...linkedin, ...others].sort(byScore);
+    }
+  }
+
+  if (options.owner && jobs.length) {
+    try {
+      await markJobsSeen(options.owner, jobs);
+    } catch (err) {
+      console.warn("[jobs] could not persist seen jobs:", (err as Error).message);
+    }
   }
 
   const result: JobSearchResult & { run: JobRun } = {
@@ -1708,6 +2373,7 @@ export async function searchJobs(
     jobs,
     sources: sourceStatuses,
     scanned,
+    seenHidden,
     durationMs: Date.now() - started,
     run: {
       id: "",

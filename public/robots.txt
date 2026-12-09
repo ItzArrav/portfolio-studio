@@ -2,5 +2,3 @@ User-agent: *
 Allow: /
 Disallow: /studio
 Disallow: /api/
-
-Sitemap: https://portfolio.myadbloc.duckdns.org/sitemap.xml

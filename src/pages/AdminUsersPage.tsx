@@ -279,6 +279,7 @@ export default function AdminUsersPage() {
             </table>
           </div>
         )}
+        <p className="admin-table-hint">Swipe the table sideways to see status and actions.</p>
 
         <p className="admin-foot">
           At least one active superadmin is required. You cannot change your own role,

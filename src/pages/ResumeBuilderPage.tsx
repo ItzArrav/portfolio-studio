@@ -2,18 +2,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   ArrowUpRight,
   Briefcase,
   Check,
   Copy,
   Download,
   FileText,
+  GitBranch,
   Loader2,
   Lock,
   Plus,
-  Printer,
   Sparkles,
   Target,
   Trash2,
@@ -23,16 +25,19 @@ import {
 import type { ResumeBuildResponse, TailoredResume } from "../shared/resume";
 import {
   buildResume,
+  downloadResumePdf,
+  fetchGithubProjects,
+  saveResumeVersion,
+  type GithubProject,
 } from "../lib/api";
 import "./StudioPage.css";
 import "./StudioPro.css";
 import "./JobsPage.css";
 import "./ResumeBuilder.css";
-import AccountMenu from "../components/AccountMenu";
-import LogoMark from "../components/LogoMark";
-import StudioExtras from "../components/StudioExtras";
+import StudioHeader from "../components/StudioHeader";
 
 const LAST_RESULT_KEY = "portfolio-resume-last";
+const GITHUB_KEY = "portfolio-github";
 
 function formatDate() {
   return new Date().toLocaleDateString(undefined, {
@@ -92,6 +97,55 @@ function renderClientText(resume: TailoredResume) {
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+function renderMarkdown(resume: TailoredResume): string {
+  const contact = [resume.header.email, resume.header.phone, resume.header.location]
+    .filter(Boolean)
+    .join(" · ");
+  const links = resume.header.links
+    .filter((link) => link.url)
+    .map((link) => `[${link.label || link.url}](${link.url})`)
+    .join(" · ");
+  const lines = [`# ${resume.header.name || "Your Name"}`];
+  if (contact) lines.push("", contact);
+  if (links) lines.push("", links);
+  if (resume.headline) lines.push("", `**${resume.headline}**`);
+  if (resume.summary) lines.push("", "## Summary", "", resume.summary);
+  if (resume.coreSkills.length) {
+    lines.push("", "## Core skills", "", resume.coreSkills.map((s) => `- ${s}`).join("\n"));
+  }
+  if (resume.experience.length) {
+    lines.push("", "## Experience");
+    for (const role of resume.experience) {
+      lines.push("", `### ${role.role || "Role"} — ${role.company || "Company"}`);
+      if (role.period || role.location) {
+        lines.push(`*${[role.period, role.location].filter(Boolean).join(" · ")}*`);
+      }
+      for (const bullet of role.bullets) lines.push(`- ${bullet}`);
+    }
+  }
+  if (resume.projects.length) {
+    lines.push("", "## Projects");
+    for (const project of resume.projects) {
+      lines.push("", `### ${project.name || "Project"}`);
+      if (project.tech.length) lines.push(`*${project.tech.join(", ")}*`);
+      for (const bullet of project.bullets) lines.push(`- ${bullet}`);
+      if (project.link) lines.push(`[${project.link}](${project.link})`);
+    }
+  }
+  if (resume.education.length) {
+    lines.push("", "## Education", "", resume.education.map((e) => `- ${e}`).join("\n"));
+  }
+  if (resume.certifications.length) {
+    lines.push(
+      "",
+      "## Certifications",
+      "",
+      resume.certifications.map((c) => `- ${c}`).join("\n"),
+    );
+  }
+  return lines.join("\n");
+}
+
 function rekeyword(resume: TailoredResume, current: TailoredResume): TailoredResume {
   const currentMatched = new Set(
     current.matchedKeywords.map((keyword) => keyword.toLowerCase()),
@@ -121,48 +175,224 @@ function rekeyword(resume: TailoredResume, current: TailoredResume): TailoredRes
   };
 }
 
-function ResumeSheet({ resume }: { resume: TailoredResume }) {
+function normalizeTerm(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9+#./]+/g, " ").trim();
+}
+
+function skillMatches(skill: string, term: string): boolean {
+  const value = normalizeTerm(skill);
+  const needle = normalizeTerm(term);
+  if (!value || !needle) return false;
+  return value === needle || value.includes(needle) || needle.includes(value);
+}
+
+function termScore(text: string, terms: string[]): number {
+  const blob = ` ${normalizeTerm(text)} `;
+  return terms.reduce((score, term) => {
+    const needle = normalizeTerm(term);
+    return needle && blob.includes(` ${needle} `) ? score + 1 : score;
+  }, 0);
+}
+
+function rankByTerms(bullets: string[], terms: string[]): string[] {
+  return bullets
+    .map((bullet, index) => ({ bullet, index, score: termScore(bullet, terms) }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((entry) => entry.bullet);
+}
+
+function trimSummary(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit);
+  const sentences = cut.match(/[^.!?]+[.!?]+/g);
+  const value = sentences?.join("").trim() || cut.replace(/\s+\S*$/, "").trim();
+  return value ? `${value}${/[.!?]$/.test(value) ? "" : "…"}` : cut;
+}
+
+type OnePageCaps = {
+  skills: number;
+  bullets: number;
+  roles: number;
+  projects: number;
+  projectBullets: number;
+  education: number;
+  certifications: number;
+  summary: number;
+};
+
+const ONE_PAGE_LEVELS: OnePageCaps[] = [
+  { skills: 16, bullets: 3, roles: 4, projects: 8, projectBullets: 2, education: 3, certifications: 3, summary: 460 },
+  { skills: 14, bullets: 2, roles: 3, projects: 8, projectBullets: 2, education: 2, certifications: 2, summary: 380 },
+  { skills: 12, bullets: 1, roles: 3, projects: 8, projectBullets: 1, education: 2, certifications: 1, summary: 300 },
+  { skills: 10, bullets: 1, roles: 2, projects: 8, projectBullets: 1, education: 1, certifications: 1, summary: 240 },
+  { skills: 8, bullets: 1, roles: 1, projects: 8, projectBullets: 1, education: 1, certifications: 0, summary: 180 },
+  { skills: 6, bullets: 0, roles: 1, projects: 8, projectBullets: 0, education: 1, certifications: 0, summary: 140 },
+];
+
+function cleanProjectBullets(
+  project: TailoredResume["projects"][number],
+  tech: string[],
+): string[] {
+  return project.bullets
+    .map((bullet) =>
+      bullet.replace(/^[•●▪‣\-–—]\s*/, "").trim(),
+    )
+    .filter(Boolean)
+    .filter((bullet) => {
+      const text = bullet.toLowerCase();
+      const techHits = tech.filter((item) =>
+        text.includes(item.toLowerCase()),
+      ).length;
+      // Drop duplicated stack/header lines such as
+      // "AI End-to-End QA Engine | Python, Playwright, AWS".
+      return !(bullet.includes("|") && techHits >= 2 && !/[.!?]\s*$/.test(bullet));
+    })
+    .map((bullet) => {
+      const trimmed = bullet
+        .replace(/\s*,?\s*(handling|supporting|including)\s+(dynamic|various|multiple|complex|the|a|an)$/i, "")
+        .trim();
+      return trimmed && /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+    })
+    .filter(Boolean);
+}
+
+function buildOnePageVariants(
+  resume: TailoredResume,
+  mode: "all" | "required" = "required",
+): TailoredResume[] {
+  const terms = [
+    ...new Set([
+      ...resume.matchedKeywords,
+      ...resume.missingKeywords,
+      ...resume.target.role
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((word) => word.length > 2),
+    ]),
+  ];
+  const requiredSkills = resume.matchedKeywords;
+  const matchedSkills = requiredSkills.length
+    ? resume.coreSkills.filter((skill) =>
+        requiredSkills.some((term) => skillMatches(skill, term)),
+      )
+    : [...resume.coreSkills];
+  const skillPool =
+    mode === "all"
+      ? [...resume.coreSkills]
+      : matchedSkills.length
+        ? matchedSkills
+        : resume.coreSkills;
+
+  return ONE_PAGE_LEVELS.map((caps) => {
+    const projects = resume.projects
+      .map((project, index) => ({
+        project,
+        index,
+        score: termScore(
+          `${project.name} ${project.tech.join(" ")} ${project.bullets.join(" ")}`,
+          terms,
+        ),
+      }))
+      .sort((a, b) => b.score - a.score || a.index - b.index)
+      .slice(0, caps.projects)
+      .map(({ project }) => {
+        const tech = project.tech.length
+          ? project.tech
+          : inferProjectTech(project);
+        return {
+          ...project,
+          bullets: rankByTerms(
+            cleanProjectBullets(project, tech),
+            terms,
+          ).slice(0, caps.projectBullets),
+        };
+      });
+
+    return {
+      ...resume,
+      summary: trimSummary(resume.summary, caps.summary),
+      coreSkills: skillPool.slice(0, caps.skills),
+      experience: resume.experience.slice(0, caps.roles).map((role) => ({
+        ...role,
+        bullets: rankByTerms(role.bullets, terms).slice(0, caps.bullets),
+      })),
+      projects,
+      education: resume.education.slice(0, caps.education),
+      certifications: resume.certifications.slice(0, caps.certifications),
+    };
+  });
+}
+
+const PROJECT_TECH_TERMS = [
+  "Python", "TypeScript", "JavaScript", "React", "Next.js", "Node.js", "Express",
+  "FastAPI", "Django", "Flask", "Java", "Go", "Rust", "C++", "C#", "PostgreSQL",
+  "MySQL", "MongoDB", "Redis", "Docker", "Kubernetes", "AWS", "GCP", "Azure",
+  "Terraform", "Kafka", "GraphQL", "REST", "CI/CD", "Git", "Linux", "LangChain",
+  "OpenAI", "PyTorch", "TensorFlow", "Spark", "Airflow", "dbt",
+];
+
+function inferProjectTech(
+  project: TailoredResume["projects"][number],
+): string[] {
+  const text = ` ${project.name} ${project.bullets.join(" ")} `.toLowerCase();
+  return PROJECT_TECH_TERMS.filter((term) => {
+    const escaped = term.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, "i").test(text);
+  }).slice(0, 6);
+}
+
+function ResumeSheet({
+  resume,
+  onepage = false,
+  measure = false,
+}: {
+  resume: TailoredResume;
+  onepage?: boolean;
+  measure?: boolean;
+}) {
+  const seenLinks = new Set<string>();
+  const links = resume.header.links
+    .map((link) => ({ ...link, url: link.url.trim() }))
+    .filter((link) => /^https?:\/\/[a-z0-9-]+\.[a-z0-9.-]+/i.test(link.url))
+    .filter((link) => {
+      const key = link.url.toLowerCase().replace(/\/$/, "");
+      if (seenLinks.has(key)) return false;
+      seenLinks.add(key);
+      return true;
+    })
+    .slice(0, 4);
   const contact = [
     resume.header.email,
     resume.header.phone,
     resume.header.location,
-    ...resume.header.links.map((link) => link.url),
+    ...links.map((link) => link.url),
   ].filter(Boolean);
 
   return (
-    <article className="resume-sheet" aria-label="Tailored resume preview">
+    <article
+      id={measure ? undefined : "resume-sheet"}
+      className={`resume-sheet ${onepage ? "is-onepage" : ""}`}
+      aria-label="Tailored resume preview"
+    >
       <header className="resume-sheet-head">
-        <div>
-          <h2>{resume.header.name}</h2>
-          <p className="resume-sheet-headline">{resume.headline}</p>
-          <p className="resume-sheet-contact">{contact.join("  ·  ")}</p>
-        </div>
-        <span className="resume-sheet-date">Prepared {formatDate()}</span>
+        <h2>{resume.header.name || "Your Name"}</h2>
+        {resume.headline && <p className="resume-sheet-headline">{resume.headline}</p>}
+        {contact.length > 0 && (
+          <p className="resume-sheet-contact">{contact.join("  |  ")}</p>
+        )}
       </header>
-
-      {resume.target.role && (
-        <p className="resume-sheet-target">
-          <Target size={13} />
-          Tailored for {resume.target.role}
-          {resume.target.company ? ` at ${resume.target.company}` : ""}
-        </p>
-      )}
 
       {resume.summary && (
         <section className="resume-sheet-section">
-          <h3>Summary</h3>
+          <h3>Professional Summary</h3>
           <p>{resume.summary}</p>
         </section>
       )}
 
       {resume.coreSkills.length > 0 && (
         <section className="resume-sheet-section">
-          <h3>Core skills</h3>
-          <div className="resume-sheet-skills">
-            {resume.coreSkills.map((skill) => (
-              <span key={skill}>{skill}</span>
-            ))}
-          </div>
+          <h3>Core Skills</h3>
+          <p className="resume-sheet-skill-line">{resume.coreSkills.join(" · ")}</p>
         </section>
       )}
 
@@ -174,19 +404,20 @@ function ResumeSheet({ resume }: { resume: TailoredResume }) {
               <div className="resume-sheet-role" key={`${role.company}-${role.role}-${index}`}>
                 <div className="resume-sheet-role-head">
                   <div>
-                    <strong>{role.role}</strong>
-                    {role.company && <span>{role.company}</span>}
+                    <strong>{role.role || "Role"}</strong>
+                    {role.company && (
+                      <span className="resume-sheet-company">{role.company}</span>
+                    )}
                   </div>
-                  <em>
-                    {role.period}
-                    {role.location ? ` · ${role.location}` : ""}
-                  </em>
+                  <em>{[role.period, role.location].filter(Boolean).join(" · ")}</em>
                 </div>
-                <ul>
-                  {role.bullets.map((bullet, bulletIndex) => (
-                    <li key={bulletIndex}>{bullet}</li>
-                  ))}
-                </ul>
+                {role.bullets.length > 0 && (
+                  <ul>
+                    {role.bullets.map((bullet, bulletIndex) => (
+                      <li key={bulletIndex}>{bullet}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
             ))}
           </div>
@@ -197,24 +428,36 @@ function ResumeSheet({ resume }: { resume: TailoredResume }) {
         <section className="resume-sheet-section">
           <h3>Projects</h3>
           <div className="resume-sheet-roles">
-            {resume.projects.map((project, index) => (
+            {resume.projects.map((project, index) => {
+              const tech = project.tech.length
+                ? project.tech
+                : inferProjectTech(project);
+              const bullets = cleanProjectBullets(project, tech);
+              return (
               <div className="resume-sheet-role" key={`${project.name}-${index}`}>
                 <div className="resume-sheet-role-head">
-                  <div>
+                  <div className="resume-sheet-project-title">
                     <strong>{project.name}</strong>
-                    {project.tech.length > 0 && <span>{project.tech.join(" · ")}</span>}
+                    {tech.length > 0 && (
+                      <span className="resume-sheet-tech">— {tech.join(", ")}</span>
+                    )}
                   </div>
                   {project.link && (
-                    <em className="resume-sheet-link">{project.link.replace(/^https?:\/\//, "")}</em>
+                    <em className="resume-sheet-link">
+                      {project.link.replace(/^https?:\/\//, "")}
+                    </em>
                   )}
                 </div>
-                <ul>
-                  {project.bullets.map((bullet, bulletIndex) => (
-                    <li key={bulletIndex}>{bullet}</li>
-                  ))}
-                </ul>
+                {bullets.length > 0 && (
+                  <ul>
+                    {bullets.map((bullet, bulletIndex) => (
+                      <li key={bulletIndex}>{bullet}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -263,6 +506,19 @@ export default function ResumeBuilderPage() {
   const [editedResume, setEditedResume] = useState<TailoredResume | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [skillDraft, setSkillDraft] = useState("");
+  const [github, setGithub] = useState("");
+  const [githubProjects, setGithubProjects] = useState<GithubProject[]>([]);
+  const [githubBusy, setGithubBusy] = useState(false);
+  const [githubError, setGithubError] = useState("");
+  const [githubNote, setGithubNote] = useState("");
+  const [versionBusy, setVersionBusy] = useState(false);
+  const [versionNote, setVersionNote] = useState("");
+  const [printVariants, setPrintVariants] = useState<TailoredResume[] | null>(null);
+  const [printIndex, setPrintIndex] = useState<number | null>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfNote, setPdfNote] = useState("");
+  const [exportKind, setExportKind] = useState<"all" | "required">("all");
+  const skillsMeasureRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
 
@@ -274,11 +530,78 @@ export default function ResumeBuilderPage() {
       if (parsed?.resume?.plainText) {
         setResult(parsed);
         setEditedResume(parsed.resume);
+        if (parsed.resume.target?.role) setTargetRole(parsed.resume.target.role);
+        if (parsed.resume.target?.company) setCompany(parsed.resume.target.company);
       }
     } catch {
       /* ignore malformed saved output */
     }
+    try {
+      const savedGithub = localStorage.getItem(GITHUB_KEY);
+      if (savedGithub) setGithub(savedGithub);
+    } catch {
+      /* ignore */
+    }
   }, []);
+
+  useEffect(() => {
+    if (!printVariants) return;
+    let cancelled = false;
+    const measure = () => {
+      if (cancelled) return;
+      window.requestAnimationFrame(() => {
+        const items = skillsMeasureRef.current?.querySelectorAll<HTMLElement>(
+          ".resume-measure-item",
+        );
+        if (!items?.length) return;
+        // A4 with 10/11mm PDF margins: 188mm x 277mm at 96dpi ≈ 710 x 1047 CSS px.
+        const heightLimit = 1040;
+        let chosen = items.length - 1;
+        for (let index = 0; index < items.length; index += 1) {
+          if (items[index].scrollHeight <= heightLimit) {
+            chosen = index;
+            break;
+          }
+        }
+        setPrintIndex(chosen);
+      });
+    };
+    if (document.fonts?.ready) {
+      void document.fonts.ready.then(measure).catch(measure);
+    } else {
+      measure();
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [printVariants]);
+
+  useEffect(() => {
+    if (printIndex === null || !printVariants) return;
+    let cancelled = false;
+    setPdfBusy(true);
+    setPdfNote("");
+    const chosen = printVariants[printIndex];
+    const slug =
+      String(chosen.header.name || "resume")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "resume";
+    const filename = `${slug}-${exportKind === "required" ? "skills-" : ""}resume.pdf`;
+    void downloadResumePdf(chosen, filename)
+      .catch((err) => {
+        if (!cancelled) setPdfNote(`PDF export failed: ${(err as Error).message}`);
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setPdfBusy(false);
+        setPrintVariants(null);
+        setPrintIndex(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [printIndex, printVariants, exportKind]);
 
   const canBuild = useMemo(
     () =>
@@ -392,6 +715,14 @@ export default function ResumeBuilderPage() {
     commitResume({ ...editedResume, ...patch });
   }
 
+  function patchHeader(patch: Partial<TailoredResume["header"]>) {
+    if (!editedResume) return;
+    commitResume({
+      ...editedResume,
+      header: { ...editedResume.header, ...patch },
+    });
+  }
+
   function addSkill(skill: string) {
     if (!editedResume) return;
     const value = skill.trim();
@@ -411,6 +742,86 @@ export default function ResumeBuilderPage() {
     commitResume({
       ...editedResume,
       coreSkills: editedResume.coreSkills.filter((entry) => entry !== skill),
+    });
+  }
+
+  async function loadGithubProjects() {
+    const profile = github.trim();
+    if (!profile) {
+      setGithubError("Add your GitHub profile first.");
+      return;
+    }
+    setGithubBusy(true);
+    setGithubError("");
+    setGithubNote("");
+    setGithubProjects([]);
+    try {
+      const data = await fetchGithubProjects({
+        profile,
+        jobDescription,
+        targetRole,
+      });
+      setGithub(data.profileUrl);
+      setGithubProjects(data.projects);
+      try {
+        localStorage.setItem(GITHUB_KEY, data.profileUrl);
+      } catch {
+        /* ignore */
+      }
+      if (editedResume) {
+        const hasLink = editedResume.header.links.some(
+          (link) => link.url.toLowerCase() === data.profileUrl.toLowerCase(),
+        );
+        if (!hasLink) {
+          commitResume({
+            ...editedResume,
+            header: {
+              ...editedResume.header,
+              links: [
+                ...editedResume.header.links,
+                { label: "GitHub", url: data.profileUrl },
+              ].slice(0, 6),
+            },
+          });
+        }
+      }
+      setGithubNote(
+        data.projects.length
+          ? "Tick the projects you want in this resume. Only public repos are shown."
+          : "No public projects found on that profile.",
+      );
+    } catch (err) {
+      setGithubError((err as Error).message);
+    } finally {
+      setGithubBusy(false);
+    }
+  }
+
+  function toggleGithubProject(repo: GithubProject) {
+    if (!editedResume) return;
+    const exists = editedResume.projects.some(
+      (project) => project.link.toLowerCase() === repo.url.toLowerCase(),
+    );
+    if (exists) {
+      commitResume({
+        ...editedResume,
+        projects: editedResume.projects.filter(
+          (project) => project.link.toLowerCase() !== repo.url.toLowerCase(),
+        ),
+      });
+      return;
+    }
+    commitResume({
+      ...editedResume,
+      projects: [
+        {
+          name: repo.name.slice(0, 160),
+          tech: repo.suggestedTech,
+          bullets: repo.suggestedBullets,
+          link: repo.url,
+        },
+        ...editedResume.projects,
+      ].slice(0, 8),
     });
   }
 
@@ -486,6 +897,15 @@ export default function ResumeBuilderPage() {
     });
   }
 
+  function moveExperience(index: number, direction: -1 | 1) {
+    if (!editedResume) return;
+    const target = index + direction;
+    if (target < 0 || target >= editedResume.experience.length) return;
+    const experience = [...editedResume.experience];
+    [experience[index], experience[target]] = [experience[target], experience[index]];
+    commitResume({ ...editedResume, experience });
+  }
+
   function addProject() {
     if (!editedResume) return;
     commitResume({
@@ -525,6 +945,15 @@ export default function ResumeBuilderPage() {
     });
   }
 
+  function moveProject(index: number, direction: -1 | 1) {
+    if (!editedResume) return;
+    const target = index + direction;
+    if (target < 0 || target >= editedResume.projects.length) return;
+    const projects = [...editedResume.projects];
+    [projects[index], projects[target]] = [projects[target], projects[index]];
+    commitResume({ ...editedResume, projects });
+  }
+
   async function copyText() {
     if (!editedResume) return;
     try {
@@ -548,10 +977,62 @@ export default function ResumeBuilderPage() {
     const link = document.createElement("a");
     const name = editedResume.header.name || "resume";
     link.href = url;
-    link.download = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-taplink.txt`;
+    link.download = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-resume.txt`;
     link.click();
     URL.revokeObjectURL(url);
   }
+
+  function downloadMarkdown() {
+    if (!editedResume) return;
+    const blob = new Blob([renderMarkdown(editedResume)], {
+      type: "text/markdown;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const name = editedResume.header.name || "resume";
+    link.href = url;
+    link.download = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-resume.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function saveVersion() {
+    if (!editedResume) return;
+    const suggested = `${editedResume.target.role || "Resume"}${
+      editedResume.target.company ? ` — ${editedResume.target.company}` : ""
+    }`;
+    const name = window.prompt("Save this resume as", suggested);
+    if (!name) return;
+    setVersionBusy(true);
+    setVersionNote("");
+    try {
+      await saveResumeVersion(name, editedResume);
+      setVersionNote("Saved. Open Workspace → Resume versions to reuse it.");
+    } catch (err) {
+      setVersionNote((err as Error).message);
+    } finally {
+      setVersionBusy(false);
+    }
+  }
+
+  function printOnePage(mode: "all" | "required") {
+    if (!resumeView) return;
+    setPdfNote("");
+    setPdfBusy(true);
+    setExportKind(mode);
+    setPrintIndex(null);
+    setPrintVariants(buildOnePageVariants(resumeView, mode));
+  }
+
+  useEffect(() => {
+    const name = editedResume?.header.name || result?.resume.header.name;
+    document.title = name
+      ? `${name} — Resume`
+      : "Portfolio Jobs — resume-grounded job search";
+    return () => {
+      document.title = "Portfolio Jobs — resume-grounded job search";
+    };
+  }, [editedResume?.header.name, result?.resume.header.name]);
 
   function reset() {
     setResult(null);
@@ -572,23 +1053,7 @@ export default function ResumeBuilderPage() {
     <div className="studio-root studio-v2 studio-v3 resume-builder" data-theme="ember">
       <div className="grain" aria-hidden="true" />
 
-      <header className="studio-nav">
-        <div className="shell studio-nav-inner">
-          <Link to="/studio" className="brand">
-            <LogoMark />
-            <span className="brand-name">
-              Resume <span className="brand-thin">Builder</span>
-            </span>
-          </Link>
-          <div className="studio-nav-actions">
-            <AccountMenu />
-            <Link to="/studio" className="studio-cv-nav">
-              Job search
-            </Link>
-            <StudioExtras current="resume" />
-          </div>
-        </div>
-      </header>
+      <StudioHeader page="resume" />
 
       <main>
         <section className="studio-hero jobs-hero resume-hero">
@@ -656,8 +1121,8 @@ export default function ResumeBuilderPage() {
                 <Link to="/studio" className="cv-back">
                   <ArrowLeft size={13} /> Job search
                 </Link>
-                <Link to="/studio/jobs" className="cv-back">
-                  Job Search <ArrowRight size={13} />
+                <Link to="/studio/workspace" className="cv-back">
+                  Workspace <ArrowRight size={13} />
                 </Link>
               </div>
             </div>
@@ -763,6 +1228,25 @@ export default function ResumeBuilderPage() {
                     </label>
                   </div>
 
+                  <label className="field">
+                    <span>GitHub profile · optional</span>
+                    <input
+                      value={github}
+                      onChange={(event) => {
+                        setGithub(event.target.value);
+                        try {
+                          localStorage.setItem(GITHUB_KEY, event.target.value);
+                        } catch {
+                          /* ignore */
+                        }
+                      }}
+                      placeholder="github.com/you"
+                    />
+                    <span className="resume-field-hint">
+                      Public repos are ranked against this JD and suggested after the build.
+                    </span>
+                  </label>
+
                   <div className="resume-project-box">
                     <div className="resume-project-head">
                       <span>
@@ -859,8 +1343,9 @@ export default function ResumeBuilderPage() {
                   <p>
                     {result.meta.jdKeywords === 0
                       ? "No known JD keywords found"
-                      : `${resumeView.target.atsScore}% job-keyword coverage`} · {result.meta.llm ? "AI tailored" : "deterministic fallback"} ·{" "}
-                    {result.meta.seconds}s
+                      : `${resumeView.target.atsScore}% job-keyword coverage`} ·{" "}
+                    {result.meta.llm ? "AI tailored" : "deterministic fallback"} · ATS Classic
+                    template · {result.meta.seconds}s
                   </p>
                   {result.meta.jdKeywords === 0 && (
                     <p className="resume-result-warning">
@@ -884,17 +1369,162 @@ export default function ResumeBuilderPage() {
                     {copied ? <Check size={14} /> : <Copy size={14} />}
                     {copied ? "Copied" : "Copy"}
                   </button>
-                  <button className="btn btn-ghost" onClick={downloadText}>
-                    <Download size={14} /> Download
+                  <button
+                    className="btn btn-ghost"
+                    onClick={downloadText}
+                    disabled={pdfBusy}
+                  >
+                    <Download size={14} /> Download .txt
                   </button>
-                  <button className="btn btn-accent" onClick={() => window.print()}>
-                    <Printer size={14} /> Print / PDF
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => printOnePage("required")}
+                    disabled={pdfBusy}
+                  >
+                    {pdfBusy ? (
+                      <Loader2 className="spin" size={14} />
+                    ) : (
+                      <Download size={14} />
+                    )}
+                    Download 1-Page Skills PDF
+                  </button>
+                  <button
+                    className="btn btn-accent"
+                    onClick={() => printOnePage("all")}
+                    disabled={pdfBusy}
+                    title="Clean, selectable PDF with no browser headers or footers"
+                  >
+                    {pdfBusy ? (
+                      <Loader2 className="spin" size={14} />
+                    ) : (
+                      <Download size={14} />
+                    )}
+                    {pdfBusy ? "Preparing PDF…" : "Download PDF"}
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => void saveVersion()}
+                    disabled={versionBusy}
+                  >
+                    {versionBusy ? (
+                      <Loader2 className="spin" size={14} />
+                    ) : (
+                      <FileText size={14} />
+                    )}
+                    Save version
                   </button>
                   <button className="btn btn-ghost" onClick={reset}>
                     Start over
                   </button>
+                  <span className="resume-pdf-hint">
+                    Text-based PDF, no browser headers/footers. If you print manually,
+                    turn off “Headers and footers”.
+                  </span>
                 </div>
               </div>
+
+              <section className="resume-github">
+                <div className="resume-github-head">
+                  <div>
+                    <span className="mono">
+                      <GitBranch size={12} /> GitHub profile
+                    </span>
+                    <h3>Recommend a project from your repos</h3>
+                    <p>
+                      Your public repositories are ranked against this job description. Tick
+                      one to add it to the resume — review the bullets before sending.
+                    </p>
+                  </div>
+                  <form
+                    className="resume-github-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void loadGithubProjects();
+                    }}
+                  >
+                    <input
+                      value={github}
+                      onChange={(event) => {
+                        setGithub(event.target.value);
+                        try {
+                          localStorage.setItem(GITHUB_KEY, event.target.value);
+                        } catch {
+                          /* ignore */
+                        }
+                      }}
+                      placeholder="github.com/you"
+                    />
+                    <button
+                      className="btn btn-ghost"
+                      type="submit"
+                      disabled={githubBusy || !github.trim()}
+                    >
+                      {githubBusy ? (
+                        <Loader2 className="spin" size={14} />
+                      ) : (
+                        <GitBranch size={14} />
+                      )}
+                      Find projects
+                    </button>
+                  </form>
+                </div>
+
+                {githubError && (
+                  <p className="resume-github-error">
+                    <AlertCircle size={13} /> {githubError}
+                  </p>
+                )}
+                {githubNote && !githubError && (
+                  <p className="resume-github-note">{githubNote}</p>
+                )}
+
+                {githubProjects.length > 0 && (
+                  <div className="resume-github-list">
+                    {githubProjects.map((repo) => {
+                      const selected = Boolean(
+                        editedResume?.projects.some(
+                          (project) =>
+                            project.link.toLowerCase() === repo.url.toLowerCase(),
+                        ),
+                      );
+                      return (
+                        <div
+                          className={`resume-github-item ${selected ? "is-selected" : ""}`}
+                          key={repo.url}
+                        >
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              onChange={() => toggleGithubProject(repo)}
+                            />
+                            <span className="resume-github-copy">
+                              <span className="resume-github-title">
+                                <strong>{repo.name}</strong>
+                                {repo.best && <em>Best match</em>}
+                              </span>
+                              <span className="resume-github-desc">
+                                {repo.description || "No repository description."}
+                              </span>
+                              <span className="resume-github-meta">
+                                {repo.language || "Code"} · ★ {repo.stars} · {repo.reason}
+                              </span>
+                            </span>
+                          </label>
+                          <a
+                            href={repo.url}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                            aria-label={`Open ${repo.name}`}
+                          >
+                            <ArrowUpRight size={13} />
+                          </a>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
 
               {editMode && editedResume && (
                 <div className="resume-edit-panel">
@@ -1237,6 +1867,16 @@ export default function ResumeBuilderPage() {
           </section>
         )}
       </main>
+
+      {printVariants && (
+        <div className="resume-measure" ref={skillsMeasureRef} aria-hidden="true">
+          {printVariants.map((variant, index) => (
+            <div className="resume-measure-item" key={index}>
+              <ResumeSheet resume={variant} onepage measure />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
