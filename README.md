@@ -74,6 +74,7 @@ npm run dev     # Vite on :5173, API on :3002
 | `OPENROUTER_API_KEY` | recommended | Server-side LLM key for cover letters and resume tailoring. |
 | `OPENROUTER_BASE_URL` | no | Defaults to `https://openrouter.ai/api/v1` |
 | `LLM_MODEL` | no | Defaults to `openai/gpt-4o-mini` |
+| `ROLE_SUGGESTION_MODEL` | no | OpenRouter model for resume role suggestions. Defaults to `LLM_MODEL`. |
 | `PUBLIC_URL` | no | Absolute URL used in generated links. |
 | `PORT` / `HOST` | no | Defaults to `3002` / `127.0.0.1` |
 | `DATA_DIR` | no | Defaults to `./data` |
@@ -229,4 +230,6 @@ GitHub pushes require a PAT or SSH key with write access to the repository.
 - The weekly API health report checks the configured job providers, MCP services, LLM,
   Naukri scraper and email transport. It emails working/failing/disabled counts with the
   reason for every failure. Disabled providers are not counted as failures.
+- Resume role suggestions use OpenRouter with the heuristic extractor as a fallback. Results
+  are cached for 30 minutes per resume text to avoid repeated model calls.
 - Always complete the final application on the employer's site.

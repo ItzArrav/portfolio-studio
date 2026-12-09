@@ -443,7 +443,7 @@ export default function JobsPage() {
     );
     return roleScan.roles
       .filter((role) => !existing.has(role.toLowerCase()))
-      .slice(0, 6);
+      .slice(0, 8);
   }, [roleScan, prefs.roles]);
 
   function addSuggestedRole(role: string) {

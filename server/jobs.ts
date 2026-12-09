@@ -1885,17 +1885,142 @@ function roleSuggestions(profile: JobProfile, resumeText: string): string[] {
   return out.slice(0, 6);
 }
 
-export function scanResume(resumeText: string): ResumeRoleScan {
+const roleScanCache = new Map<string, { expires: number; value: ResumeRoleScan }>();
+const ROLE_SCAN_TTL = 30 * 60 * 1000;
+
+function mergeRoleSuggestions(primary: string[], secondary: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [...primary, ...secondary]) {
+    const role = roleCandidate(String(raw || ""));
+    if (!role) continue;
+    const key = role.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(role);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+async function llmRoleSuggestions(
+  resumeText: string,
+  profile: JobProfile,
+  heuristicRoles: string[],
+): Promise<string[]> {
+  if (!hasLlm()) return [];
+  const key = process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY || "";
+  if (!key) return [];
+  const model =
+    process.env.ROLE_SUGGESTION_MODEL ||
+    process.env.LLM_MODEL ||
+    "openai/gpt-4o-mini";
+  const base = (
+    process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1"
+  ).replace(/\/$/, "");
+  const prompt = [
+    "You are a senior recruiter and career strategist.",
+    "Read the resume below and return 6 to 8 realistic job titles this person should target now.",
+    "Rules:",
+    "- Use only evidence from the resume: experience, skills, projects and education.",
+    "- Prefer broad job-board role families over exact past management titles.",
+    '- Example: "DevOps Manager" -> "DevOps", "DevOps Engineer", "Cloud Engineer", "Platform Engineer", "Site Reliability Engineer".',
+    '- Example: "Assistant Team Leader" -> "Team Leader", "Operations Executive", "Shift Supervisor", "Logistics Coordinator".',
+    "- Include roles close to the current experience and adjacent roles they can realistically move into.",
+    "- Non-technical resumes must get non-technical roles; do not force software/IT roles.",
+    "- No dates, company names, locations, degrees, skills lists, sentences or invented seniority.",
+    "- Each role must be 1 to 5 words. No duplicates.",
+    '- Return strict JSON only: {"roles":["Role One","Role Two"]}',
+    "",
+    `Detected profile: ${profile.headline}; focus=${profile.focusLabel}; years=${profile.years}; seniority=${profile.seniority}.`,
+    `Heuristic candidates (may be noisy): ${heuristicRoles.join(", ") || "none"}.`,
+    "",
+    "Resume:",
+    resumeText.slice(0, 14_000),
+  ].join("\n");
+
+  const res = await fetch(`${base}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": PUBLIC_URL,
+      "X-Title": "Portfolio Studio Role Suggestions",
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.2,
+      max_tokens: 500,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You return only valid JSON. Never invent experience. Prefer realistic, searchable job titles over exact past designations.",
+        },
+        { role: "user", content: prompt },
+      ],
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => "")).slice(0, 180);
+    throw new Error(`OpenRouter ${res.status}${detail ? `: ${detail}` : ""}`);
+  }
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: unknown } }>;
+  };
+  const raw = data.choices?.[0]?.message?.content;
+  const text = Array.isArray(raw)
+    ? raw
+        .map((part) =>
+          typeof part === "string"
+            ? part
+            : String((part as { text?: string })?.text || ""),
+        )
+        .join("")
+    : String(raw || "");
+  const json = text.match(/\{[\s\S]*\}/)?.[0] || text.match(/\[[\s\S]*\]/)?.[0] || text;
+  const parsed = JSON.parse(json) as { roles?: unknown[] } | unknown[];
+  const roles = Array.isArray(parsed) ? parsed : parsed.roles;
+  if (!Array.isArray(roles)) throw new Error("Model returned no roles array");
+  return roles.map(String);
+}
+
+export async function scanResume(resumeText: string): Promise<ResumeRoleScan> {
+  const cacheKey = crypto.createHash("sha1").update(resumeText).digest("hex");
+  const cached = roleScanCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.value;
+
   const profile = buildProfile(resumeText, SCAN_PREFS);
-  return {
+  const heuristicRoles = roleSuggestions(profile, resumeText);
+  let llmRoles: string[] = [];
+  try {
+    llmRoles = await llmRoleSuggestions(resumeText, profile, heuristicRoles);
+    if (llmRoles.length) {
+      console.log(
+        `[roles] OpenRouter suggested ${llmRoles.length} roles · heuristic ${heuristicRoles.length}`,
+      );
+    }
+  } catch (error) {
+    console.warn("[roles] OpenRouter suggestion failed:", (error as Error).message);
+  }
+
+  const value: ResumeRoleScan = {
     name: profile.name,
     headline: profile.headline,
     location: profile.location,
     focusLabel: profile.focusLabel,
     years: profile.years,
     seniority: profile.seniority,
-    roles: roleSuggestions(profile, resumeText),
+    roles: mergeRoleSuggestions(llmRoles, heuristicRoles),
   };
+  roleScanCache.set(cacheKey, { expires: Date.now() + ROLE_SCAN_TTL, value });
+  if (roleScanCache.size > 40) {
+    const oldest = [...roleScanCache.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
+    if (oldest) roleScanCache.delete(oldest[0]);
+  }
+  return value;
 }
 
 const INDIA_RE =

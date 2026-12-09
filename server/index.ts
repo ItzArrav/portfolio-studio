@@ -517,7 +517,7 @@ app.post(
       return;
     }
 
-    const scan = scanResume(resumeText);
+    const scan = await scanResume(resumeText);
     console.log(`[jobs] scanned resume · suggested roles: ${scan.roles.join(" | ") || "none"}`);
     res.json({ scan });
   }),
