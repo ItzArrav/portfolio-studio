@@ -917,7 +917,7 @@ async function fetchLinkedInBrowser(
         salary: "",
         description: `${title} at ${company}. ${place}.${postedText ? ` ${postedText}.` : ""}`,
         url,
-        source: "linkedin" as const,
+        source: "linkedin-browser" as const,
         sourceLabel: "LinkedIn · browser",
         sourceUrl: "https://www.linkedin.com/jobs/",
         postedAt: dateIso(row.postedAt) || relativeDate(postedText),
@@ -1602,6 +1602,92 @@ const TECH_TERMS = [
   "HIPAA", "SOC 2", "PCI DSS", "GDPR", "FedRAMP", "HITRUST", "ISO 27001",
 ];
 
+const MONTH_INDEX: Record<string, number> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  sept: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+function periodRange(period: string): { start: Date; end: Date } | null {
+  const text = String(period || "").toLowerCase();
+  if (!text.trim()) return null;
+  const monthMatches = [
+    ...text.matchAll(
+      /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s*((?:19|20)\d{2})\b/gi,
+    ),
+  ];
+  const yearMatches = [...text.matchAll(/\b((?:19|20)\d{2})\b/g)];
+  if (!monthMatches.length && !yearMatches.length) return null;
+
+  let start: Date;
+  if (monthMatches[0]) {
+    start = new Date(
+      Number(monthMatches[0][2]),
+      MONTH_INDEX[monthMatches[0][1].toLowerCase()] ?? 0,
+      1,
+    );
+  } else {
+    start = new Date(Number(yearMatches[0][1]), 0, 1);
+  }
+
+  const ongoing = /present|current|now|ongoing|till date|to date/i.test(text);
+  let end: Date;
+  if (ongoing) {
+    end = new Date();
+  } else if (monthMatches.length > 1) {
+    const last = monthMatches[monthMatches.length - 1];
+    end = new Date(
+      Number(last[2]),
+      (MONTH_INDEX[last[1].toLowerCase()] ?? 0) + 1,
+      0,
+      23,
+      59,
+      59,
+    );
+  } else if (yearMatches.length > 1) {
+    end = new Date(Number(yearMatches[yearMatches.length - 1][1]), 11, 31, 23, 59, 59);
+  } else {
+    end = new Date(start.getFullYear(), 11, 31, 23, 59, 59);
+  }
+  if (end.getTime() < start.getTime()) {
+    return { start: end, end: start };
+  }
+  return { start, end };
+}
+
+function experienceYears(rows: Array<{ period: string }>): number {
+  const intervals = rows
+    .map((row) => periodRange(row.period))
+    .filter((value): value is { start: Date; end: Date } => Boolean(value))
+    .sort((a, b) => a.start.getTime() - b.start.getTime());
+  if (!intervals.length) return 0;
+  const merged: Array<{ start: Date; end: Date }> = [];
+  for (const interval of intervals) {
+    const last = merged[merged.length - 1];
+    if (last && interval.start.getTime() <= last.end.getTime()) {
+      if (interval.end.getTime() > last.end.getTime()) last.end = interval.end;
+    } else {
+      merged.push({ ...interval });
+    }
+  }
+  const months = merged.reduce(
+    (total, interval) =>
+      total + Math.max(0, (interval.end.getTime() - interval.start.getTime()) / 2_629_800_000),
+    0,
+  );
+  return Math.round((months / 12) * 10) / 10;
+}
+
 function deriveSeniority(years: number, titles: string[], requested?: string): JobProfile["seniority"] {
   if (requested && requested !== "auto") {
     return requested as JobProfile["seniority"];
@@ -1626,22 +1712,19 @@ export function buildProfile(resumeText: string, prefs: JobPreferences): JobProf
         e.role.trim(),
       ),
   );
-  const expYears = realExperience.flatMap((e) =>
-    [...e.period.matchAll(/(?:19|20)\d{2}/g)].map((m) => Number(m[0])),
-  );
-  const yearsFromExperience = expYears.length
-    ? new Date().getFullYear() - Math.min(...expYears)
-    : 0;
-  const yearsFromStats =
-    Number(p.stats.find((s) => /year/i.test(s.label))?.value?.replace(/\D/g, "")) || 0;
+  const yearsFromExperience = experienceYears(realExperience);
   const yearsFromText = (() => {
-    const yearsMatch = resumeText.match(/(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\b/i);
+    const yearsMatch = resumeText.match(
+      /(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:professional\s+)?experience/i,
+    );
     if (yearsMatch) return Number(yearsMatch[1]);
-    const monthsMatch = resumeText.match(/(\d+)\s*(?:months?|mos?)\b/i);
+    const monthsMatch = resumeText.match(
+      /(\d+)\s*(?:months?|mos?)\s+(?:of\s+)?(?:professional\s+)?experience/i,
+    );
     if (monthsMatch) return Math.round((Number(monthsMatch[1]) / 12) * 10) / 10;
     return 0;
   })();
-  const years = Math.round((yearsFromExperience || yearsFromStats || yearsFromText) * 10) / 10;
+  const years = Math.round((yearsFromExperience || yearsFromText) * 10) / 10;
   const requestedRoles = prefs.roles
     .split(/[,;/]/)
     .map((r) => r.trim())
@@ -1887,6 +1970,7 @@ function cleanSuggestedRole(value: string): string {
   return value
     .replace(/^[•●▪‣\-–—\s]+/, "")
     .replace(/\([^)]*\)/g, " ")
+    .replace(/\bgen(?:erative)?[ -]?ai\b/gi, "AI")
     .replace(/\bco-?ordinate\b/gi, "Coordinator")
     .replace(/\b\d{1,2}\s*[/.-]\s*\d{1,2}(?:\s*[/.-]\s*\d{2,4})?\b/g, " ")
     .replace(/\b\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]?/g, " ")
@@ -1942,6 +2026,39 @@ function splitRoleLine(line: string): string[] {
     .map((part) => part.trim())
     .filter(Boolean);
   return parts.length ? parts : [cleaned];
+}
+
+function skillBasedRoles(profile: JobProfile): string[] {
+  if (profile.focus === "general") return [];
+  const text = profile.skills.join(" ").toLowerCase();
+  const roles: string[] = [];
+  const add = (role: string) => {
+    if (!roles.some((entry) => entry.toLowerCase() === role.toLowerCase())) {
+      roles.push(role);
+    }
+  };
+  if (/\b(?:ai|machine learning|\bml\b|llm|langchain|langgraph|rag|generative|prompt)\b/i.test(text)) {
+    add("AI Engineer");
+  }
+  if (/\b(?:aws|azure|gcp|cloud|terraform)\b/i.test(text)) {
+    add("Cloud Engineer");
+  }
+  if (/\bpython\b/i.test(text)) {
+    add("Python Developer");
+  }
+  if (/\b(?:docker|kubernetes|terraform|ci\/cd|jenkins|ansible)\b/i.test(text)) {
+    add("DevOps Engineer");
+  }
+  if (/\b(?:react|next\.js|typescript|javascript|vue|angular)\b/i.test(text)) {
+    add("Frontend Developer");
+  }
+  if (/\b(?:node|java|golang|\.net|django|flask|fastapi|spring)\b/i.test(text)) {
+    add("Backend Developer");
+  }
+  if (/\b(?:sql|pandas|spark|airflow|dbt|snowflake|bigquery)\b/i.test(text)) {
+    add("Data Analyst");
+  }
+  return roles.slice(0, 4);
 }
 
 function roleSuggestions(profile: JobProfile, resumeText: string): string[] {
@@ -2252,8 +2369,11 @@ export async function scanResume(resumeText: string): Promise<ResumeRoleScan> {
     years: profile.years,
     seniority: profile.seniority,
     roles: mergeRoleSuggestions(
-      llmRoles.slice(0, linkedInRoles.length ? 5 : 8),
-      [...linkedInRoles, ...heuristicRoles],
+      skillBasedRoles(profile),
+      mergeRoleSuggestions(
+        llmRoles.slice(0, linkedInRoles.length ? 5 : 8),
+        [...linkedInRoles, ...heuristicRoles],
+      ),
     ),
   };
   roleScanCache.set(cacheKey, { expires: Date.now() + ROLE_SCAN_TTL, value });
@@ -2808,14 +2928,15 @@ export async function searchJobs(
   }
 
   // Browser search runs after all MCP/API providers have finished, so it can
-  // fill gaps without slowing down the primary sources.
+  // fill gaps without slowing down the primary sources. Browser and SERP are
+  // reported separately so it is obvious which path returned the jobs.
   if (process.env.LINKEDIN_ENABLED !== "false") {
     const startedLinkedIn = Date.now();
     try {
-      const jobs = await fetchLinkedIn(profile, prefs);
+      const jobs = await fetchLinkedInBrowser(profile, prefs);
       const status: JobSourceStatus = {
-        source: "linkedin",
-        label: "LinkedIn",
+        source: "linkedin-browser",
+        label: "LinkedIn Browser",
         count: jobs.length,
         ok: true,
       };
@@ -2827,8 +2948,31 @@ export async function searchJobs(
       );
     } catch (error) {
       const status: JobSourceStatus = {
+        source: "linkedin-browser",
+        label: "LinkedIn Browser",
+        count: 0,
+        ok: false,
+        error: String((error as Error).message || error).slice(0, 240),
+      };
+      sourceStatuses.push(status);
+      options.onSource?.(status);
+    }
+
+    try {
+      const jobs = await fetchLinkedInSerp(profile, prefs);
+      const status: JobSourceStatus = {
         source: "linkedin",
-        label: "LinkedIn",
+        label: "LinkedIn SERP",
+        count: jobs.length,
+        ok: true,
+      };
+      sourceStatuses.push(status);
+      options.onSource?.(status);
+      all.push(...jobs);
+    } catch (error) {
+      const status: JobSourceStatus = {
+        source: "linkedin",
+        label: "LinkedIn SERP",
         count: 0,
         ok: false,
         error: String((error as Error).message || error).slice(0, 240),
@@ -2923,7 +3067,11 @@ export async function searchJobs(
   );
   if (linkedinQuota > 0) {
     const linkedin = pool
-      .filter((j) => j.source === "linkedin" && j.match >= matchFloor)
+      .filter(
+        (j) =>
+          (j.source === "linkedin" || j.source === "linkedin-browser") &&
+          j.match >= matchFloor,
+      )
       .sort(byScore)
       .slice(0, linkedinQuota);
     if (linkedin.length) {

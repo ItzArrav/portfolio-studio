@@ -98,6 +98,7 @@ const SOURCE_LINKS: Record<string, string> = {
   serpapi: "https://serpapi.com",
   naukri: "https://www.naukri.com",
   linkedin: "https://www.linkedin.com/jobs/",
+  "linkedin-browser": "https://www.linkedin.com/jobs/",
   jobspy: "https://github.com/Bunsly/JobSpy",
   lazee: "https://lazee.dev/careers",
   careerjet: "https://www.careerjet.co.in",
@@ -877,7 +878,7 @@ export default function JobsPage() {
     [result],
   );
   const sources = useMemo(
-    () => (result?.sources || []).filter((s) => s.count > 0),
+    () => (result?.sources || []).filter((s) => s.ok),
     [result],
   );
   const strong = result ? result.jobs.filter((j) => j.match >= 70).length : 0;
@@ -1503,13 +1504,18 @@ export default function JobsPage() {
                 <div className="job-scarce">
                   <Info size={17} />
                   <div>
-                    <strong>Your resume shows about {result.profile.years} years.</strong>
+                    <strong>
+                      Your resume shows about{" "}
+                      {result.profile.years < 1
+                        ? `${Math.max(1, Math.round(result.profile.years * 12))} months`
+                        : `${result.profile.years} years`}
+                      .
+                    </strong>
                     <p>
-                      Junior hides roles tagged mid-level, senior, lead or architect, rejects
-                      postings that ask for more years than your resume shows, and caps the
-                      upper range at{" "}
-                      {Math.min(8, Math.max(3, Math.ceil(result.profile.years) + 3))} years.
-                      Switch to <b>Auto</b> or <b>Mid-level</b> for a wider shortlist.
+                      Junior shows only roles requiring <b>0–2 years</b>. It hides mid-level,
+                      senior, lead and architect roles, and rejects postings asking for more
+                      than 2 years. Switch to <b>Auto</b> or <b>Mid-level</b> for a wider
+                      shortlist.
                     </p>
                   </div>
                 </div>

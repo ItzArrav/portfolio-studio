@@ -10,6 +10,7 @@ export type JobSourceName =
   | "serpapi"
   | "naukri"
   | "linkedin"
+  | "linkedin-browser"
   | "jobspy"
   | "lazee"
   | "careerjet"
