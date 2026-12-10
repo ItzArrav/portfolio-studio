@@ -628,7 +628,8 @@ export default function ResumeBuilderPage() {
         );
         if (!items?.length) return;
         // A4 with 10/11mm PDF margins: 188mm x 277mm at 96dpi ≈ 710 x 1047 CSS px.
-        const heightLimit = 1040;
+        // Keep a safety margin so Chromium never clips the last line.
+        const heightLimit = 1000;
         let chosen = items.length - 1;
         for (let index = 0; index < items.length; index += 1) {
           if (items[index].scrollHeight <= heightLimit) {

@@ -23,6 +23,8 @@ import {
 const BASE_URL = process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1";
 const API_KEY = process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY || "";
 const CHAT_MODEL = process.env.LLM_MODEL || "openai/gpt-4o-mini";
+const RESUME_MODEL =
+  process.env.RESUME_MODEL || "google/gemini-4-hydrogen";
 const EMBEDDING_MODEL =
   process.env.EMBEDDING_MODEL || "openai/text-embedding-3-small";
 
@@ -111,13 +113,14 @@ export function hasLlm(): boolean {
   return Boolean(API_KEY);
 }
 
-export function chatModel(temperature = 0.55) {
+function modelFor(name: string, temperature: number, maxTokens: number) {
   return new ChatOpenAI({
-    model: CHAT_MODEL,
+    model: name,
     apiKey: API_KEY,
     temperature,
+    maxTokens,
     maxRetries: 1,
-    timeout: 90_000,
+    timeout: 120_000,
     configuration: {
       baseURL: BASE_URL,
       defaultHeaders: {
@@ -126,6 +129,14 @@ export function chatModel(temperature = 0.55) {
       },
     },
   });
+}
+
+export function chatModel(temperature = 0.55) {
+  return modelFor(CHAT_MODEL, temperature, 4000);
+}
+
+export function resumeModel(temperature = 0.2) {
+  return modelFor(RESUME_MODEL, temperature, 6000);
 }
 
 function cloudEmbeddings() {

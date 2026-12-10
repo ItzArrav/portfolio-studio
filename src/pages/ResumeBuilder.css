@@ -1327,3 +1327,7 @@
   font-weight: 700;
   color: #111;
 }
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-skill-groups {
+  gap: 0;
+}

@@ -1,6 +1,7 @@
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import {
   chatModel,
+  resumeModel,
   cleanText,
   extractExperienceFromText,
   hasLlm,
@@ -422,16 +423,15 @@ ${latest || "None provided."}
 
 Return the tailored resume JSON now.`;
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const candidates = [
+    { label: "Gemini", model: resumeModel(0.2) },
+    { label: "GPT fallback", model: chatModel(0.2) },
+  ];
+  for (const candidate of candidates) {
     try {
-      const model = chatModel(attempt === 0 ? 0.2 : 0.1);
-      const res = await model.invoke([
+      const res = await candidate.model.invoke([
         new SystemMessage(RESUME_SYSTEM_PROMPT),
-        new HumanMessage(
-          attempt === 0
-            ? human
-            : `${human}\n\nYour previous answer was invalid. Return only the JSON object, no commentary.`,
-        ),
+        new HumanMessage(human),
       ]);
       const content =
         typeof res.content === "string"
@@ -444,10 +444,13 @@ Return the tailored resume JSON now.`;
                 .join("")
             : String(res.content);
       const parsed = tailoredResumeSchema.parse(parseJsonObject(content));
+      if (candidate.label !== "Gemini") {
+        console.warn(`[resume] ${candidate.label} used after Gemini failed`);
+      }
       return parsed;
     } catch (error) {
       console.warn(
-        `[resume] generation attempt ${attempt + 1} failed:`,
+        `[resume] ${candidate.label} generation failed:`,
         (error as Error).message,
       );
     }
