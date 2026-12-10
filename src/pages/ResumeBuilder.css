@@ -1169,13 +1169,13 @@
 }
 
 .resume-builder .resume-sheet.is-onepage .resume-sheet-section {
-  margin-top: 6pt;
+  margin-top: var(--resume-section, 6pt);
 }
 
 .resume-builder .resume-sheet.is-onepage .resume-sheet-section h3 {
   margin-bottom: 2pt;
   padding-bottom: 1pt;
-  font-size: 11pt;
+  font-size: var(--resume-heading, 11pt);
   font-weight: 700;
   letter-spacing: 0.08em;
   border-bottom: 0.5pt solid #000;
@@ -1184,12 +1184,12 @@
 .resume-builder .resume-sheet.is-onepage .resume-sheet-section > p,
 .resume-builder .resume-sheet.is-onepage .resume-sheet-skill-line {
   margin: 0;
-  font-size: 10pt;
-  line-height: 1;
+  font-size: var(--resume-body, 10pt);
+  line-height: var(--resume-line, 1);
 }
 
 .resume-builder .resume-sheet.is-onepage .resume-sheet-roles {
-  gap: 5pt;
+  gap: var(--resume-role-gap, 5pt);
 }
 
 .resume-builder .resume-sheet.is-onepage .resume-sheet-role-head {
@@ -1197,7 +1197,7 @@
 }
 
 .resume-builder .resume-sheet.is-onepage .resume-sheet-role-head strong {
-  font-size: 10.5pt;
+  font-size: calc(var(--resume-body, 10pt) + 0.5pt);
 }
 
 .resume-builder .resume-sheet.is-onepage .resume-sheet-role-head span {
@@ -1216,9 +1216,9 @@
 
 .resume-builder .resume-sheet.is-onepage .resume-sheet-role li,
 .resume-builder .resume-sheet.is-onepage .resume-sheet-flat li {
-  margin: 2pt 0 0;
-  font-size: 10pt;
-  line-height: 1;
+  margin: var(--resume-bullet-gap, 2pt) 0 0;
+  font-size: var(--resume-body, 10pt);
+  line-height: var(--resume-line, 1);
 }
 
 @media print {
@@ -1296,4 +1296,34 @@
 
 .resume-measure .resume-sheet {
   font-family: Arial, Helvetica, sans-serif;
+}
+
+.resume-builder .resume-sheet-role ul,
+.resume-builder .resume-sheet-flat {
+  list-style: disc;
+}
+
+.resume-builder .resume-sheet-project-desc {
+  margin: 0 0 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #4e4a43;
+}
+
+.resume-builder .resume-sheet.is-onepage .resume-sheet-project-desc {
+  margin: 0 0 1pt;
+  font-size: var(--resume-body, 10pt);
+  line-height: var(--resume-line, 1);
+  color: #333;
+}
+
+.resume-builder .resume-sheet-skill-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.resume-builder .resume-sheet-skill-line strong {
+  font-weight: 700;
+  color: #111;
 }

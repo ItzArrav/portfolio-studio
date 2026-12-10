@@ -89,6 +89,16 @@ export function cleanText(raw: string): string {
     .replace(/\u0000/g, "")
     .replace(/\r\n?/g, "\n")
     .replace(/[ \t]+/g, " ")
+    .replace(/\bFast\s*API\b/gi, "FastAPI")
+    .replace(/\bComputer\s+Application\b/gi, "Computer Applications")
+    .replace(
+      /((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{4})\s*[-–—]\s*((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{4}|Present|Current|Now)/gi,
+      "$1 – $2",
+    )
+    .replace(
+      /\b((?:19|20)\d{2})\s*[-–—]\s*((?:19|20)\d{2}|Present|Current|Now)\b/gi,
+      "$1 – $2",
+    )
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -1010,6 +1020,9 @@ export function extractExperienceFromText(
         continue;
       }
       if (DATE_RANGE_RE.test(line) || EXPERIENCE_STOP_RE.test(line)) break;
+      // A new role line such as "System Engineer Intern | Acme | 2025 | Noida"
+      // must end the previous role's bullet list.
+      if (line.includes("|") && /(?:19|20)\d{2}|present|current/i.test(line)) break;
       if (/^[-•*·▪‣]/.test(line)) {
         highlights.push(line.replace(/^[-•*·▪‣]\s*/, "").trim());
       } else if (highlights.length) {

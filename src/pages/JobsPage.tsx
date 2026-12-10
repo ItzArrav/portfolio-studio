@@ -113,6 +113,7 @@ const DEFAULT_PREFS: JobPreferences = {
   seniority: "auto",
   keywords: "",
   internshipsOnly: false,
+  includeUnknownExperience: true,
 };
 
 function slug(value: string): string {
@@ -1187,12 +1188,29 @@ export default function JobsPage() {
                           </select>
                           {prefs.seniority === "junior" && (
                             <small className="job-field-hint">
-                              0–2 year target: 1+ is allowed, 2+ and unknown experience are
-                              hidden.
+                              0–2 target: 1+ is allowed, 2+ is hidden.
                             </small>
                           )}
                         </label>
                       </div>
+                      {prefs.seniority === "junior" && (
+                        <label className="job-unknown-toggle">
+                          <input
+                            type="checkbox"
+                            checked={prefs.includeUnknownExperience !== false}
+                            onChange={(e) =>
+                              setPrefs({
+                                ...prefs,
+                                includeUnknownExperience: e.target.checked,
+                              })
+                            }
+                          />
+                          <span>
+                            Include roles with unspecified experience
+                            <em>They are labelled “Experience not stated”.</em>
+                          </span>
+                        </label>
+                      )}
                       <label className="field">
                         <span>Extra keywords</span>
                         <input

@@ -569,13 +569,14 @@ async function fetchNaukri(profile: JobProfile, prefs: JobPreferences): Promise<
     prefs.seniority === "auto" ? profile.seniority : prefs.seniority;
   // Keep Naukri fast: one role and at most two cities. The other sources cover
   // the remaining locations.
-  const naukriLocations = locations.slice(
-    0,
-    effectiveSeniority === "junior" ? 1 : 2,
-  );
+  const naukriLocations = locations.slice(0, 2);
+  const requestedRoles = prefs.roles
+    .split(/[,;/]/)
+    .map((entry) => entry.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
   const roles = prefs.internshipsOnly
     ? ["internship", "intern", "trainee"]
-    : [role];
+    : [...new Set([...requestedRoles.slice(0, 2), role])].slice(0, 2);
 
   const cacheKey = `naukri:${roles.join("|").toLowerCase()}:${naukriLocations.join("|").toLowerCase()}`;
   const cached = cache.get(cacheKey);
@@ -600,7 +601,7 @@ async function fetchNaukri(profile: JobProfile, prefs: JobPreferences): Promise<
     ],
     {
       cwd: NAUKRI_DIR,
-      timeout: 110_000,
+      timeout: 150_000,
       maxBuffer: 20 * 1024 * 1024,
       env: { ...process.env, PYTHONUNBUFFERED: "1" },
     },
@@ -846,8 +847,17 @@ async function fetchLinkedInBrowser(
   if (!role || !fs.existsSync(LINKEDIN_JOBS_SCRIPT) || !fs.existsSync(NAUKRI_PYTHON)) {
     return [];
   }
-  const queries =
-    prefs.seniority === "junior" ? [role, `${role} fresher`] : [role];
+  const requestedRoles = prefs.roles
+    .split(/[,;/]/)
+    .map((entry) => entry.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  const queries = [
+    ...new Set([
+      ...requestedRoles.slice(0, 3),
+      ...(prefs.seniority === "junior" ? [`${role} fresher`] : []),
+    ]),
+  ].slice(0, 4);
+  if (!queries.length) queries.push(role);
   const cacheKey = `linkedin-browser:${queries.join("|").toLowerCase()}:${location.toLowerCase()}`;
   const cached = linkedInJobsCache.get(cacheKey);
   if (cached && cached.expires > Date.now()) return cached.data;
@@ -861,7 +871,9 @@ async function fetchLinkedInBrowser(
       "--location",
       location,
       "--limit",
-      "30",
+      "50",
+      "--detail-limit",
+      "24",
     ],
     {
       cwd: process.cwd(),
@@ -914,7 +926,10 @@ async function fetchLinkedInBrowser(
         location: locationLabel(place),
         remote: /\bremote\b/i.test(`${place} ${title}`),
         salary: "",
-        description: `${title} at ${company}. ${place}.${postedText ? ` ${postedText}.` : ""}`,
+        description: String(row.description || `${title} at ${company}. ${place}.`).slice(
+          0,
+          6000,
+        ),
         url,
         source: "linkedin-browser" as const,
         sourceLabel: "LinkedIn · browser",
@@ -2512,7 +2527,11 @@ function seniorityEligible(job: Job, profile: JobProfile, prefs: JobPreferences)
       if (exp.min !== null && exp.min > 2) return false;
       if (exp.max !== null && exp.max > 2) return false;
       if (exp.max === null && exp.min !== null && exp.min >= 2) return false;
-      if (exp.min === null && exp.max === null) {
+      if (
+        exp.min === null &&
+        exp.max === null &&
+        prefs.includeUnknownExperience === false
+      ) {
         if (
           !/junior|entry[ -]?level|graduate|fresher|intern|trainee|engineer\s*(?:i|1)\b|0\s*[-–to]\s*2\s*(?:years?|yrs?)/i.test(
             `${job.title} ${job.description}`,
@@ -2542,7 +2561,11 @@ function seniorityEligible(job: Job, profile: JobProfile, prefs: JobPreferences)
     if (exp.max !== null && exp.max > 2) return false;
     // Any open-ended range ("1+", "2+") can exceed 2 years.
     if (exp.max === null && exp.min !== null && exp.min >= 2) return false;
-    if (exp.min === null && exp.max === null) {
+    if (
+      exp.min === null &&
+      exp.max === null &&
+      prefs.includeUnknownExperience === false
+    ) {
       if (/mid[ -]?level/i.test(`${job.title} ${job.description}`)) return false;
       if (/\b(?:ii|iii|iv)\b|\b(?:engineer|developer|analyst)\s*(?:2|3|4)\b/i.test(title)) {
         return false;
@@ -2686,6 +2709,17 @@ export function scoreJob(
   }
   if (!locationEligible(job, prefs, profile.location)) return null;
   if (!seniorityEligible(job, profile, prefs)) return null;
+  const wantedLevel =
+    prefs.seniority === "auto" ? profile.seniority : prefs.seniority;
+  const verifiedExperience = experienceRange(job);
+  if (
+    wantedLevel === "junior" &&
+    verifiedExperience.min === null &&
+    verifiedExperience.max === null &&
+    !job.experience
+  ) {
+    job.experience = "Experience not stated";
+  }
   if (
     prefs.internshipsOnly &&
     !/intern(?:ship)?|trainee|apprentice|graduate|fresher/i.test(job.title)
@@ -2794,6 +2828,7 @@ export async function searchJobs(
     seniority: (prefsInput.seniority as JobPreferences["seniority"]) || "auto",
     keywords: String(prefsInput.keywords || "").slice(0, 300),
     internshipsOnly: prefsInput.internshipsOnly === true,
+    includeUnknownExperience: prefsInput.includeUnknownExperience !== false,
   };
   const profile = buildProfile(resumeText, prefs);
   const extraSkills = options.owner ? await listSkills(options.owner) : [];

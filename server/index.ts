@@ -654,6 +654,8 @@ app.post(
           ? (seniorityRaw as any)
           : "auto",
         keywords: String(req.body?.keywords || ""),
+        includeUnknownExperience:
+          String(req.body?.includeUnknownExperience ?? "true") !== "false",
       },
       {
         owner: ownerOf(req),
@@ -760,6 +762,8 @@ app.post(
             ? (seniorityRaw as any)
             : "auto",
           keywords: String(req.body?.keywords || ""),
+          includeUnknownExperience:
+            String(req.body?.includeUnknownExperience ?? "true") !== "false",
         },
         {
           owner: ownerOf(req),
@@ -848,6 +852,9 @@ app.post(
         latestProjectName: String(req.body?.latestProjectName || "").trim().slice(0, 160),
         latestProjectTech: String(req.body?.latestProjectTech || "").trim().slice(0, 500),
         latestProjectDetails: String(req.body?.latestProjectDetails || "").trim().slice(0, 4_000),
+        latestProjectDescription: String(req.body?.latestProjectDescription || "")
+          .trim()
+          .slice(0, 400),
         latestProjectLink: String(req.body?.latestProjectLink || "").trim().slice(0, 500),
       });
       console.log(
@@ -1801,7 +1808,7 @@ app.post(
   ah(async (req, res) => {
     const parsed = tailoredResumeSchema.parse(req.body?.resume);
     const resume = { ...parsed, plainText: "" };
-    const buffer = await generateResumePdf(resume);
+    const buffer = await generateResumePdf(resume, req.body?.fit || undefined);
     const name =
       String(resume.header.name || "resume")
         .toLowerCase()

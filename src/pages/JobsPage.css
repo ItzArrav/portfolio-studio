@@ -2049,3 +2049,35 @@
   color: var(--pro-subtle);
   white-space: nowrap;
 }
+
+.job-unknown-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--pro-line);
+  border-radius: 8px;
+  background: #fffdf8;
+  cursor: pointer;
+}
+
+.job-unknown-toggle input {
+  margin-top: 2px;
+  accent-color: var(--pro-accent);
+}
+
+.job-unknown-toggle span {
+  display: block;
+  font-size: 10px;
+  font-weight: 650;
+  color: var(--pro-ink);
+  line-height: 1.4;
+}
+
+.job-unknown-toggle em {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  font-weight: 500;
+  color: var(--pro-subtle);
+}

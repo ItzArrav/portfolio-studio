@@ -83,6 +83,8 @@ export type JobPreferences = {
   seniority: "auto" | "junior" | "mid" | "senior" | "lead";
   keywords: string;
   internshipsOnly?: boolean;
+  /** Junior searches include roles that do not state experience. */
+  includeUnknownExperience?: boolean;
 };
 
 export type MatchedJob = Job & {

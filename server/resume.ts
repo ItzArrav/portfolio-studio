@@ -19,6 +19,7 @@ const JD_KEYWORDS = [
   "PostgreSQL", "MySQL", "MongoDB", "Redis", "GraphQL", "REST", "gRPC",
   "AWS", "GCP", "Azure", "Docker", "Kubernetes", "Terraform", "Ansible",
   "CI/CD", "GitHub Actions", "Jenkins", "GitLab CI", "Linux", "Bash",
+  "Shell", "PowerShell", "SolarWinds", "kubectl", "Helm",
   "LangChain", "LangGraph", "LLM", "RAG", "OpenAI", "Anthropic", "Hugging Face",
   "PyTorch", "TensorFlow", "Pandas", "NumPy", "scikit-learn", "MLOps",
   "FastAPI", "Flask", "Django", "Spring Boot", "Express", "NestJS",
@@ -39,7 +40,7 @@ const RESUME_JSON_SHAPE = `{
   "summary": "",
   "coreSkills": ["", ""],
   "experience": [{"company": "", "role": "", "period": "", "location": "", "bullets": [""]}],
-  "projects": [{"name": "", "tech": [""], "bullets": [""], "link": ""}],
+  "projects": [{"name": "", "description": "", "tech": [""], "bullets": [""], "link": ""}],
   "education": [""],
   "certifications": [""],
   "changes": [""]
@@ -50,16 +51,19 @@ const RESUME_SYSTEM_PROMPT = `You are a senior ATS resume writer. Tailor one can
 NON-NEGOTIABLE TRUTH RULES
 - Use only facts from BASE_RESUME and LATEST_PROJECT. Never invent employers, job titles, dates, degrees, certifications, metrics, clients, project names or technologies.
 - Do not add a skill or tool unless it appears in BASE_RESUME or LATEST_PROJECT.
-- Keep every real role and education entry. You may reorder bullets and rewrite wording, but do not delete real employment history.
+- Keep every real role, education entry, project, bullet and skill from BASE_RESUME. You may reorder and reword bullets, but never delete one.
 - If the job asks for something the candidate does not have, do not put it in the resume. Put it in the job-gap list only when asked by the server.
 - LATEST_PROJECT is candidate-provided truth. Include it as a project when it has a name.
 - Keep contact details, dates and company names exactly as provided.
 
 TAILORING
 - Rewrite the headline and summary for the target role, using only evidence from the base resume.
-- Move the most relevant true skills to the front of coreSkills. Keep a compact, useful list (8-20).
-- Rewrite experience bullets to match the job's language where the underlying fact is true. Start bullets with strong verbs and preserve real numbers.
-- Use 2-4 bullets per role. Keep projects relevant; add the latest project first.
+- Put every true skill from BASE_RESUME in coreSkills, ordered by JD relevance. Do not cap or omit skills.
+- Rewrite every experience bullet to match the job's language where the underlying fact is true. Start bullets with strong verbs and preserve real numbers.
+- Keep every project and every project bullet. Add the latest project first. For each project, write 3–4 bullets (4 for the two most JD-relevant projects, 3 for the rest). Each bullet must state what was built, how it was built (tools/approach), and the concrete outcome or scope. Never invent metrics, users, scale or features; if there is no number, state the concrete result.
+- Add a one-line project description: what it is and who it is for. Do not repeat a bullet as the description.
+- Project tech must list every tool named in the project or its bullets, ordered by JD relevance.
+- Do not shorten content to fit one page. The server measures and fits the page.
 - changes: 3-6 short, concrete notes describing what you changed and why.
 - Never use generic filler: passionate, dynamic, results-driven, detail-oriented, team player, hard-working, innovative, cutting-edge, synergy, leverage, empower, seamlessly, robust, elevate, unlock, transform, crafting, spearheaded, visionary.
 - Prefer the candidate's original bullet wording and real numbers. Do not replace a concrete outcome with an adjective.
@@ -82,6 +86,7 @@ export type ResumeBuildInput = {
   latestProjectName?: string;
   latestProjectTech?: string;
   latestProjectDetails?: string;
+  latestProjectDescription?: string;
   latestProjectLink?: string;
 };
 
@@ -131,11 +136,11 @@ function projectFromInput(input: ResumeBuildInput) {
   const details = cleanText(input.latestProjectDetails || "")
     .split(/\n+/)
     .map((line) => line.replace(/^[-•*]\s*/, "").trim())
-    .filter(Boolean)
-    .slice(0, 4);
+    .filter(Boolean);
   const link = input.latestProjectLink?.trim().slice(0, 500) || "";
   return {
     name,
+    description: input.latestProjectDescription?.trim() || details[0] || "",
     tech,
     bullets: details.length ? details : [`Built ${name}.`],
     link: /^https?:\/\//i.test(link) ? link : "",
@@ -250,9 +255,7 @@ function fallbackResume(
     ...(latest?.tech || []),
     ...profile.skills.primary,
     ...profile.skills.secondary,
-  ])
-    .sort((a, b) => skillScore(b) - skillScore(a))
-    .slice(0, 24);
+  ]).sort((a, b) => skillScore(b) - skillScore(a));
   const educationLines = sectionBody(base, /^EDUCATION\b/i)
     .filter(
       (line) =>
@@ -260,8 +263,7 @@ function fallbackResume(
         !/^[-•*·]/.test(line) &&
         !/^(TECHNICAL SKILLS|CERTIFICATIONS?|PROJECTS?|EXPERIENCE)\b/i.test(line),
     )
-    .map((line) => line.trim())
-    .slice(0, 6);
+    .map((line) => line.trim());
   const education =
     educationLines.length >= 2 &&
     /(?:19|20)\d{2}/.test(educationLines[0]) &&
@@ -290,18 +292,26 @@ function fallbackResume(
       bullets: rankBullets(
         (entry.highlights.length ? entry.highlights : [entry.summary]).filter(Boolean),
         jdTerms,
-      ).slice(0, 4),
+      ),
     }));
 
   const projects = [
     ...(latest ? [latest] : []),
-    ...profile.projects.map((project) => ({
-      name: project.name,
-      tech: project.tech,
-      bullets: [project.description].filter(Boolean),
-      link: project.link,
-    })),
-  ].slice(0, 6);
+    ...profile.projects.map((project) => {
+      const bullets = [project.description].filter(Boolean);
+      const tech = enrichProjectTech({ ...project, bullets }, matched);
+      const description =
+        project.description ||
+        `${project.name} project${tech.length ? ` using ${tech.join(", ")}` : ""}.`;
+      return {
+        name: project.name,
+        description,
+        tech,
+        bullets: ensureProjectBullets(project.name, bullets, description, tech),
+        link: project.link,
+      };
+    }),
+  ];
 
   const role = input.targetRole?.trim() || profile.identity.headline;
   const company = input.company?.trim();
@@ -462,8 +472,8 @@ function sectionBody(text: string, heading: RegExp) {
 
 function parseProjectSection(text: string) {
   const body = sectionBody(text, /^PROJECTS?\b/i);
-  const projects: Array<{ name: string; tech: string[]; bullets: string[]; link: string }> = [];
-  let current: { name: string; tech: string[]; bullets: string[]; link: string } | null = null;
+  const projects: Array<{ name: string; description: string; tech: string[]; bullets: string[]; link: string }> = [];
+  let current: { name: string; description: string; tech: string[]; bullets: string[]; link: string } | null = null;
   let afterBlank = true;
 
   for (const raw of body) {
@@ -503,6 +513,7 @@ function parseProjectSection(text: string) {
       if (name && name.length <= 110) {
         current = {
           name,
+          description: "",
           tech: [],
           bullets: dashParts[1] ? [dashParts[1].trim()] : [],
           link: "",
@@ -542,10 +553,10 @@ function parseProjectSection(text: string) {
     project.tech = unique([
       ...project.tech,
       ...JD_KEYWORDS.filter((term) => hasTerm(haystack, term)),
-    ]).slice(0, 10);
+    ]);
   }
 
-  return projects.slice(0, 8);
+  return projects;
 }
 
 function repairExperience(
@@ -621,11 +632,73 @@ function repairExperience(
       role: title,
       period,
       location,
-      bullets: role.bullets.slice(0, 4),
+      bullets: role.bullets,
     });
   }
 
   return { roles, removed };
+}
+
+function enrichProjectTech(
+  project: { name: string; tech: string[]; bullets: string[] },
+  terms: string[],
+): string[] {
+  const text = `${project.name} ${project.tech.join(" ")} ${project.bullets.join(" ")}`;
+  const detected = JD_KEYWORDS.filter((term) => hasTerm(text, term));
+  return unique([...project.tech, ...detected]).sort((a, b) => {
+    const ai = terms.findIndex((term) => hasTerm(a, term));
+    const bi = terms.findIndex((term) => hasTerm(b, term));
+    return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+  });
+}
+
+function textOverlap(a: string, b: string): number {
+  const words = (value: string) =>
+    new Set(
+      (value.toLowerCase().match(/[a-z0-9+#.]{4,}/g) || []).filter(
+        (word) => !["with", "using", "built", "that", "this", "from", "into", "their", "your"].includes(word),
+      ),
+    );
+  const left = words(a);
+  const right = words(b);
+  if (!left.size || !right.size) return 0;
+  let shared = 0;
+  for (const word of left) if (right.has(word)) shared += 1;
+  return shared / Math.min(left.size, right.size);
+}
+
+function ensureProjectBullets(
+  name: string,
+  bullets: string[],
+  description: string,
+  tech: string[],
+): string[] {
+  const techKeys = new Set(tech.map((item) => item.trim().toLowerCase()));
+  const descriptionKey = description.trim().toLowerCase();
+  const cleaned = unique(
+    bullets.filter((bullet) => {
+      const text = bullet.trim();
+      if (!text) return false;
+      if (descriptionKey && text.toLowerCase() === descriptionKey) return false;
+      const parts = text
+        .split(/[,;|]/)
+        .map((part) => part.trim().toLowerCase())
+        .filter(Boolean);
+      if (
+        parts.length >= 2 &&
+        parts.every((part) => techKeys.has(part))
+      ) {
+        return false;
+      }
+      return true;
+    }),
+  );
+  if (cleaned.length < 3) {
+    cleaned.push(
+      `Built ${name}${tech.length ? ` using ${tech.join(", ")}` : ""}.`,
+    );
+  }
+  return unique(cleaned);
 }
 
 function sanitizeGeneratedResume(
@@ -678,10 +751,21 @@ function sanitizeGeneratedResume(
   const safeHeadline = fallbackHeadline || resume.headline;
   if (safeHeadline !== resume.headline) removed = true;
 
-  const safeSkills = unique(
-    resume.coreSkills.filter((skill) => hasTerm(evidence, skill)),
-  );
-  if (safeSkills.length !== resume.coreSkills.length) removed = true;
+  const detectedTools = JD_KEYWORDS.filter((term) => hasTerm(evidence, term));
+  const safeSkills = unique([
+    ...resume.coreSkills,
+    ...profile.skills.primary,
+    ...profile.skills.secondary,
+    ...detectedTools,
+  ])
+    .filter((skill) => hasTerm(evidence, skill))
+    .sort((a, b) => {
+      const ai = matchedKeywords.findIndex((term) => hasTerm(a, term));
+      const bi = matchedKeywords.findIndex((term) => hasTerm(b, term));
+      if (ai !== bi) return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+      return 0;
+    });
+  if (safeSkills.length < resume.coreSkills.length) removed = true;
 
   const experienceRepair = repairExperience(resume, base);
   if (experienceRepair.removed) removed = true;
@@ -739,8 +823,7 @@ function sanitizeGeneratedResume(
       location: role.location,
       bullets: (role.highlights.length ? role.highlights : [role.summary])
         .filter(Boolean)
-        .filter((bullet) => unsupported(bullet).length === 0)
-        .slice(0, 4),
+        .filter((bullet) => unsupported(bullet).length === 0),
     }));
   if (missingRoles.length) {
     removed = true;
@@ -773,11 +856,16 @@ function sanitizeGeneratedResume(
       );
     const hadSlop = role.bullets.some((bullet) => SLOP_RE.test(bullet));
     const cleaned = role.bullets.filter((bullet) => !SLOP_RE.test(bullet));
-    const bullets = (hadSlop ? unique([...cleaned, ...original]) : cleaned)
-      .filter(Boolean)
-      .slice(0, 4);
+    let bullets = (hadSlop ? unique([...cleaned, ...original]) : cleaned).filter(Boolean);
+    if (bullets.length < original.length) {
+      console.warn(
+        `[resume] preserving ${original.length - bullets.length} base bullet(s) for ${role.role} / ${role.company}`,
+      );
+      bullets = original;
+      removed = true;
+    }
     if (hadSlop) removed = true;
-    return { ...role, bullets: bullets.length ? bullets : original.slice(0, 4) };
+    return { ...role, bullets: bullets.length ? bullets : original };
   });
 
   const parsedProjects = parseProjectSection(base);
@@ -805,14 +893,38 @@ function sanitizeGeneratedResume(
       (bullet) => unsupported(bullet).length === 0,
     );
     const hadSlop = generatedBullets.some((bullet) => SLOP_RE.test(bullet));
-    const kept = hadSlop ? project.bullets.slice(0, 3) : generatedBullets;
+    const kept =
+      hadSlop || generatedBullets.length < project.bullets.length
+        ? project.bullets
+        : generatedBullets;
     if (hadSlop || (generated && kept.length !== generated.bullets.length)) {
       removed = true;
     }
+    const tech = enrichProjectTech(
+      { ...project, bullets: kept.length ? kept : project.bullets },
+      matchedKeywords,
+    );
+    const baseBullets = kept.length ? kept : project.bullets;
+    const description =
+      generated?.description ||
+      project.description ||
+      `${project.name} project${tech.length ? ` using ${tech.join(", ")}` : ""}.`;
+    const bullets = ensureProjectBullets(
+      project.name,
+      baseBullets,
+      description,
+      tech,
+    );
+    if (bullets.length < 3 || !tech.length) {
+      console.warn(
+        `[resume] project ${project.name} has ${bullets.length} bullet(s) and ${tech.length} tech item(s)`,
+      );
+    }
     return {
       name: project.name,
-      tech: project.tech.filter((item) => hasTerm(evidence, item)),
-      bullets: kept.length ? kept.slice(0, 3) : project.bullets.slice(0, 3),
+      description,
+      tech,
+      bullets,
       link: generated?.link || project.link,
     };
   });
@@ -825,14 +937,21 @@ function sanitizeGeneratedResume(
         !/^(introduced|built|delivered|implemented|designed|led|stack)\b/i.test(name)
       );
     })
-    .map((project) => ({
-      ...project,
-      tech: project.tech.filter((item) => hasTerm(evidence, item)),
-      bullets: project.bullets.filter(
+    .map((project) => {
+      const bullets = project.bullets.filter(
         (bullet) => unsupported(bullet).length === 0,
-      ),
-    }))
-    .slice(0, 6);
+      );
+      const tech = enrichProjectTech({ ...project, bullets }, matchedKeywords);
+      const description =
+        project.description ||
+        `${project.name} project${tech.length ? ` using ${tech.join(", ")}` : ""}.`;
+      return {
+        ...project,
+        description,
+        tech,
+        bullets: ensureProjectBullets(project.name, bullets, description, tech),
+      };
+    });
 
   const safeCertifications = resume.certifications.filter(
     (entry) => unsupported(entry).length === 0,
@@ -851,14 +970,38 @@ function sanitizeGeneratedResume(
     "Applied the fixed ATS Classic template.",
   ];
 
+  const normalizeOutput = (value: string) =>
+    String(value || "")
+      .replace(/\bFast\s*API\b/gi, "FastAPI")
+      .replace(/\bComputer\s+Application\b/gi, "Computer Applications")
+      .replace(
+        /((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{4})\s*[-–—]\s*((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{4}|Present|Current|Now)/gi,
+        "$1 – $2",
+      )
+      .replace(
+        /\b((?:19|20)\d{2})\s*[-–—]\s*((?:19|20)\d{2}|Present|Current|Now)\b/gi,
+        "$1 – $2",
+      );
+
+  const outputProjects = parsedProjects.length ? safeProjects : fallbackProjects;
   return {
     ...resume,
-    headline: safeHeadline,
-    summary: safeSummary,
-    coreSkills: safeSkills,
-    experience: safeExperience,
-    projects: parsedProjects.length ? safeProjects : fallbackProjects,
-    certifications: safeCertifications,
+    headline: normalizeOutput(safeHeadline),
+    summary: normalizeOutput(safeSummary),
+    coreSkills: safeSkills.map(normalizeOutput),
+    experience: safeExperience.map((role) => ({
+      ...role,
+      period: normalizeOutput(role.period),
+      bullets: role.bullets.map(normalizeOutput),
+    })),
+    projects: outputProjects.map((project) => ({
+      ...project,
+      description: normalizeOutput(project.description),
+      tech: project.tech.map(normalizeOutput),
+      bullets: project.bullets.map(normalizeOutput),
+    })),
+    education: resume.education.map(normalizeOutput),
+    certifications: safeCertifications.map(normalizeOutput),
     matchedKeywords,
     missingKeywords,
     changes: safeChanges.slice(0, 6),
@@ -967,12 +1110,43 @@ export async function buildTailoredResume(
     missingKeywords,
   );
 
+  // Validation: never accept a silently shortened resume. If the generated
+  // output lost base bullets, retry with the deterministic base-preserving
+  // builder before rendering.
+  const baseProfile = heuristicProfile(base);
+  const baseBullets = baseProfile.experience.reduce(
+    (sum, role) => sum + (role.highlights?.length || 0),
+    0,
+  );
+  const outputBullets = resume.experience.reduce(
+    (sum, role) => sum + role.bullets.length,
+    0,
+  );
+  if (baseBullets > 0 && outputBullets < baseBullets) {
+    console.warn(
+      `[resume] validation: ${outputBullets}/${baseBullets} base bullets survived; retrying deterministic fallback`,
+    );
+    resume = sanitizeGeneratedResume(
+      fallbackResume(effectiveInput, matchedKeywords, missingKeywords),
+      effectiveInput,
+      matchedKeywords,
+      missingKeywords,
+    );
+  }
+  for (const project of resume.projects) {
+    if (project.bullets.length < 3 || project.tech.length === 0) {
+      console.warn(
+        `[resume] validation: project ${project.name} has ${project.bullets.length} bullet(s) / ${project.tech.length} tech item(s)`,
+      );
+    }
+  }
+
   const latest = projectFromInput(effectiveInput);
   if (latest) {
     const alreadyThere = resume.projects.some(
       (project) => project.name.toLowerCase() === latest.name.toLowerCase(),
     );
-    if (!alreadyThere) resume.projects = [latest, ...resume.projects].slice(0, 8);
+    if (!alreadyThere) resume.projects = [latest, ...resume.projects];
   }
 
   resume.target = {

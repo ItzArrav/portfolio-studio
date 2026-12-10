@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
@@ -22,7 +22,12 @@ import {
   UploadCloud,
   Wand2,
 } from "lucide-react";
-import type { ResumeBuildResponse, TailoredResume } from "../shared/resume";
+import {
+  groupSkills,
+  type ResumeBuildResponse,
+  type ResumeFit,
+  type TailoredResume,
+} from "../shared/resume";
 import {
   buildResume,
   downloadResumePdf,
@@ -81,6 +86,7 @@ function renderClientText(resume: TailoredResume) {
       lines.push(
         `${project.name}${project.tech.length ? ` | ${project.tech.join(", ")}` : ""}`,
       );
+      if (project.description) lines.push(project.description);
       for (const bullet of project.bullets) lines.push(`• ${bullet}`);
       lines.push("");
     }
@@ -127,6 +133,7 @@ function renderMarkdown(resume: TailoredResume): string {
     lines.push("", "## Projects");
     for (const project of resume.projects) {
       lines.push("", `### ${project.name || "Project"}`);
+      if (project.description) lines.push(project.description);
       if (project.tech.length) lines.push(`*${project.tech.join(", ")}*`);
       for (const bullet of project.bullets) lines.push(`- ${bullet}`);
       if (project.link) lines.push(`[${project.link}](${project.link})`);
@@ -209,24 +216,16 @@ function trimSummary(text: string, limit: number): string {
   return value ? `${value}${/[.!?]$/.test(value) ? "" : "…"}` : cut;
 }
 
-type OnePageCaps = {
-  skills: number;
-  bullets: number;
-  roles: number;
-  projects: number;
-  projectBullets: number;
-  education: number;
-  certifications: number;
-  summary: number;
-};
+type OnePageVariant = { resume: TailoredResume; fit: ResumeFit };
 
-const ONE_PAGE_LEVELS: OnePageCaps[] = [
-  { skills: 16, bullets: 3, roles: 4, projects: 8, projectBullets: 2, education: 3, certifications: 3, summary: 460 },
-  { skills: 14, bullets: 2, roles: 3, projects: 8, projectBullets: 2, education: 2, certifications: 2, summary: 380 },
-  { skills: 12, bullets: 1, roles: 3, projects: 8, projectBullets: 1, education: 2, certifications: 1, summary: 300 },
-  { skills: 10, bullets: 1, roles: 2, projects: 8, projectBullets: 1, education: 1, certifications: 1, summary: 240 },
-  { skills: 8, bullets: 1, roles: 1, projects: 8, projectBullets: 1, education: 1, certifications: 0, summary: 180 },
-  { skills: 6, bullets: 0, roles: 1, projects: 8, projectBullets: 0, education: 1, certifications: 0, summary: 140 },
+const FIT_LEVELS: ResumeFit[] = [
+  { body: 11.4, section: 8, roleGap: 7, bulletGap: 3, line: 1.1, heading: 12.2 },
+  { body: 11, section: 7.5, roleGap: 6.5, bulletGap: 2.8, line: 1.08, heading: 12 },
+  { body: 10.8, section: 7, roleGap: 6, bulletGap: 2.5, line: 1.05, heading: 11.5 },
+  { body: 10.4, section: 6.5, roleGap: 5.5, bulletGap: 2.2, line: 1.03, heading: 11.2 },
+  { body: 10, section: 6, roleGap: 5, bulletGap: 2, line: 1, heading: 11 },
+  { body: 9.8, section: 5.5, roleGap: 4.5, bulletGap: 1.8, line: 1, heading: 10.8 },
+  { body: 9.5, section: 5, roleGap: 4, bulletGap: 1.5, line: 1, heading: 10.5 },
 ];
 
 function cleanProjectBullets(
@@ -239,13 +238,16 @@ function cleanProjectBullets(
     )
     .filter(Boolean)
     .filter((bullet) => {
-      const text = bullet.toLowerCase();
-      const techHits = tech.filter((item) =>
-        text.includes(item.toLowerCase()),
-      ).length;
-      // Drop duplicated stack/header lines such as
-      // "AI End-to-End QA Engine | Python, Playwright, AWS".
-      return !(bullet.includes("|") && techHits >= 2 && !/[.!?]\s*$/.test(bullet));
+      const text = bullet.trim();
+      if (project.description && text.toLowerCase() === project.description.trim().toLowerCase()) {
+        return false;
+      }
+      const techKeys = new Set(tech.map((item) => item.trim().toLowerCase()));
+      const parts = text
+        .split(/[,;|]/)
+        .map((part) => part.trim().toLowerCase())
+        .filter(Boolean);
+      return !(parts.length >= 2 && parts.every((part) => techKeys.has(part)));
     })
     .map((bullet) => {
       const trimmed = bullet
@@ -259,7 +261,8 @@ function cleanProjectBullets(
 function buildOnePageVariants(
   resume: TailoredResume,
   mode: "all" | "required" = "required",
-): TailoredResume[] {
+): OnePageVariant[] {
+  void mode;
   const terms = [
     ...new Set([
       ...resume.matchedKeywords,
@@ -270,57 +273,103 @@ function buildOnePageVariants(
         .filter((word) => word.length > 2),
     ]),
   ];
-  const requiredSkills = resume.matchedKeywords;
-  const matchedSkills = requiredSkills.length
-    ? resume.coreSkills.filter((skill) =>
-        requiredSkills.some((term) => skillMatches(skill, term)),
-      )
-    : [...resume.coreSkills];
-  const skillPool =
-    mode === "all"
-      ? [...resume.coreSkills]
-      : matchedSkills.length
-        ? matchedSkills
-        : resume.coreSkills;
-
-  return ONE_PAGE_LEVELS.map((caps) => {
-    const projects = resume.projects
-      .map((project, index) => ({
-        project,
-        index,
-        score: termScore(
-          `${project.name} ${project.tech.join(" ")} ${project.bullets.join(" ")}`,
-          terms,
-        ),
-      }))
-      .sort((a, b) => b.score - a.score || a.index - b.index)
-      .slice(0, caps.projects)
-      .map(({ project }) => {
-        const tech = project.tech.length
-          ? project.tech
-          : inferProjectTech(project);
-        return {
-          ...project,
-          bullets: rankByTerms(
-            cleanProjectBullets(project, tech),
-            terms,
-          ).slice(0, caps.projectBullets),
-        };
-      });
-
+  const roles = resume.experience.map((role) => ({
+    ...role,
+    bullets: rankByTerms(role.bullets, terms),
+  }));
+  const projects = resume.projects.map((project) => {
+    const tech = project.tech.length ? project.tech : inferProjectTech(project);
     return {
-      ...resume,
-      summary: trimSummary(resume.summary, caps.summary),
-      coreSkills: skillPool.slice(0, caps.skills),
-      experience: resume.experience.slice(0, caps.roles).map((role) => ({
-        ...role,
-        bullets: rankByTerms(role.bullets, terms).slice(0, caps.bullets),
-      })),
-      projects,
-      education: resume.education.slice(0, caps.education),
-      certifications: resume.certifications.slice(0, caps.certifications),
+      ...project,
+      tech,
+      bullets: rankByTerms(cleanProjectBullets(project, tech), terms),
     };
   });
+  const full: TailoredResume = {
+    ...resume,
+    summary: resume.summary,
+    coreSkills: [...resume.coreSkills],
+    experience: roles,
+    projects,
+    education: [...resume.education],
+    certifications: [...resume.certifications],
+  };
+  const variants: OnePageVariant[] = FIT_LEVELS.map((fit) => ({
+    resume: full,
+    fit,
+  }));
+
+  // Only after spacing and font have been exhausted do we remove bullets.
+  let currentRoles = roles.map((role) => ({ ...role, bullets: [...role.bullets] }));
+  let currentProjects = projects.map((project) => ({
+    ...project,
+    bullets: [...project.bullets],
+  }));
+  const minBullets =
+    currentRoles.length + currentProjects.length;
+  const totalBullets = () =>
+    currentRoles.reduce((sum, role) => sum + role.bullets.length, 0) +
+    currentProjects.reduce((sum, project) => sum + project.bullets.length, 0);
+
+  while (totalBullets() > minBullets) {
+    const candidates: Array<{
+      kind: "role" | "project";
+      index: number;
+      bulletIndex: number;
+      score: number;
+    }> = [];
+    currentRoles.forEach((role, index) => {
+      if (role.bullets.length <= 1) return;
+      role.bullets.forEach((bullet, bulletIndex) => {
+        candidates.push({
+          kind: "role",
+          index,
+          bulletIndex,
+          score: termScore(bullet, terms),
+        });
+      });
+    });
+    currentProjects.forEach((project, index) => {
+      if (project.bullets.length <= 1) return;
+      project.bullets.forEach((bullet, bulletIndex) => {
+        candidates.push({
+          kind: "project",
+          index,
+          bulletIndex,
+          score: termScore(bullet, terms),
+        });
+      });
+    });
+    if (!candidates.length) break;
+    candidates.sort(
+      (a, b) =>
+        a.score - b.score ||
+        b.bulletIndex - a.bulletIndex ||
+        (a.kind === b.kind ? 0 : a.kind === "role" ? -1 : 1),
+    );
+    const best = candidates[0];
+    if (best.kind === "role") {
+      currentRoles[best.index].bullets.splice(best.bulletIndex, 1);
+    } else {
+      currentProjects[best.index].bullets.splice(best.bulletIndex, 1);
+    }
+    variants.push({
+      resume: {
+        ...full,
+        experience: currentRoles.map((role) => ({
+          ...role,
+          bullets: [...role.bullets],
+        })),
+        projects: currentProjects.map((project) => ({
+          ...project,
+          bullets: [...project.bullets],
+        })),
+      },
+      fit: FIT_LEVELS[FIT_LEVELS.length - 1],
+    });
+  }
+
+  return variants;
 }
 
 const PROJECT_TECH_TERMS = [
@@ -345,10 +394,12 @@ function ResumeSheet({
   resume,
   onepage = false,
   measure = false,
+  fit,
 }: {
   resume: TailoredResume;
   onepage?: boolean;
   measure?: boolean;
+  fit?: ResumeFit;
 }) {
   const seenLinks = new Set<string>();
   const links = resume.header.links
@@ -373,6 +424,18 @@ function ResumeSheet({
       id={measure ? undefined : "resume-sheet"}
       className={`resume-sheet ${onepage ? "is-onepage" : ""}`}
       aria-label="Tailored resume preview"
+      style={
+        fit
+          ? ({
+              "--resume-body": `${fit.body}pt`,
+              "--resume-section": `${fit.section}pt`,
+              "--resume-role-gap": `${fit.roleGap}pt`,
+              "--resume-bullet-gap": `${fit.bulletGap}pt`,
+              "--resume-line": fit.line,
+              "--resume-heading": `${fit.heading}pt`,
+            } as CSSProperties)
+          : undefined
+      }
     >
       <header className="resume-sheet-head">
         <h2>{resume.header.name || "Your Name"}</h2>
@@ -392,7 +455,13 @@ function ResumeSheet({
       {resume.coreSkills.length > 0 && (
         <section className="resume-sheet-section">
           <h3>Core Skills</h3>
-          <p className="resume-sheet-skill-line">{resume.coreSkills.join(" · ")}</p>
+          <div className="resume-sheet-skill-groups">
+            {groupSkills(resume.coreSkills).map((group) => (
+              <p className="resume-sheet-skill-line" key={group.label}>
+                <strong>{group.label}:</strong> {group.skills.join(", ")}
+              </p>
+            ))}
+          </div>
         </section>
       )}
 
@@ -448,6 +517,9 @@ function ResumeSheet({
                     </em>
                   )}
                 </div>
+                {project.description && (
+                  <p className="resume-sheet-project-desc">{project.description}</p>
+                )}
                 {bullets.length > 0 && (
                   <ul>
                     {bullets.map((bullet, bulletIndex) => (
@@ -497,6 +569,7 @@ export default function ResumeBuilderPage() {
   const [latestProjectName, setLatestProjectName] = useState("");
   const [latestProjectTech, setLatestProjectTech] = useState("");
   const [latestProjectDetails, setLatestProjectDetails] = useState("");
+  const [latestProjectDescription, setLatestProjectDescription] = useState("");
   const [latestProjectLink, setLatestProjectLink] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -513,7 +586,7 @@ export default function ResumeBuilderPage() {
   const [githubNote, setGithubNote] = useState("");
   const [versionBusy, setVersionBusy] = useState(false);
   const [versionNote, setVersionNote] = useState("");
-  const [printVariants, setPrintVariants] = useState<TailoredResume[] | null>(null);
+  const [printVariants, setPrintVariants] = useState<OnePageVariant[] | null>(null);
   const [printIndex, setPrintIndex] = useState<number | null>(null);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfNote, setPdfNote] = useState("");
@@ -583,12 +656,12 @@ export default function ResumeBuilderPage() {
     setPdfNote("");
     const chosen = printVariants[printIndex];
     const slug =
-      String(chosen.header.name || "resume")
+      String(chosen.resume.header.name || "resume")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "") || "resume";
     const filename = `${slug}-${exportKind === "required" ? "skills-" : ""}resume.pdf`;
-    void downloadResumePdf(chosen, filename)
+    void downloadResumePdf(chosen.resume, filename, chosen.fit)
       .catch((err) => {
         if (!cancelled) setPdfNote(`PDF export failed: ${(err as Error).message}`);
       })
@@ -676,6 +749,7 @@ export default function ResumeBuilderPage() {
         latestProjectName,
         latestProjectTech,
         latestProjectDetails,
+        latestProjectDescription,
         latestProjectLink,
       });
       setResult(next);
@@ -816,12 +890,13 @@ export default function ResumeBuilderPage() {
       projects: [
         {
           name: repo.name.slice(0, 160),
+          description: repo.description.slice(0, 400),
           tech: repo.suggestedTech,
           bullets: repo.suggestedBullets,
           link: repo.url,
         },
         ...editedResume.projects,
-      ].slice(0, 8),
+      ],
     });
   }
 
@@ -914,6 +989,7 @@ export default function ResumeBuilderPage() {
         ...editedResume.projects,
         {
           name: "Project name",
+          description: "One line on what it is and who it is for.",
           tech: [],
           bullets: ["Add what you built and the outcome."],
           link: "",
@@ -1273,12 +1349,20 @@ export default function ResumeBuilderPage() {
                       </label>
                     </div>
                     <label className="field">
-                      <span>What did you build?</span>
+                      <span>One-line project description</span>
+                      <input
+                        value={latestProjectDescription}
+                        onChange={(event) => setLatestProjectDescription(event.target.value)}
+                        placeholder="What it is and who it is for"
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Project details (problem, architecture, key features, results)</span>
                       <textarea
                         value={latestProjectDetails}
                         onChange={(event) => setLatestProjectDetails(event.target.value)}
-                        rows={3}
-                        placeholder="One bullet per line. What it does, scale, impact, your specific contribution."
+                        rows={4}
+                        placeholder="One fact per line. Problem, architecture, key features, tools, results. Richer input gives richer bullets."
                       />
                     </label>
                     <label className="field">
@@ -1872,7 +1956,7 @@ export default function ResumeBuilderPage() {
         <div className="resume-measure" ref={skillsMeasureRef} aria-hidden="true">
           {printVariants.map((variant, index) => (
             <div className="resume-measure-item" key={index}>
-              <ResumeSheet resume={variant} onepage measure />
+              <ResumeSheet resume={variant.resume} fit={variant.fit} onepage measure />
             </div>
           ))}
         </div>

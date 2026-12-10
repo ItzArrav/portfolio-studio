@@ -1,4 +1,4 @@
-import type { ResumeBuildResponse, TailoredResume } from "../shared/resume";
+import type { ResumeBuildResponse, ResumeFit, TailoredResume } from "../shared/resume";
 import type {
   EmailTemplate,
   Interview,
@@ -187,6 +187,7 @@ export type GithubProject = {
 export async function downloadResumePdf(
   resume: TailoredResume,
   filename?: string,
+  fit?: ResumeFit,
 ): Promise<void> {
   const headers = new Headers({ "Content-Type": "application/json" });
   const key = getStudioKey();
@@ -194,7 +195,7 @@ export async function downloadResumePdf(
   const res = await fetch("/api/resume/pdf", {
     method: "POST",
     headers,
-    body: JSON.stringify({ resume }),
+    body: JSON.stringify({ resume, fit }),
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
@@ -235,6 +236,7 @@ export async function buildResume(input: {
   latestProjectName?: string;
   latestProjectTech?: string;
   latestProjectDetails?: string;
+  latestProjectDescription?: string;
   latestProjectLink?: string;
 }): Promise<ResumeBuildResponse> {
   const form = new FormData();
@@ -246,6 +248,9 @@ export async function buildResume(input: {
   if (input.latestProjectName) form.append("latestProjectName", input.latestProjectName);
   if (input.latestProjectTech) form.append("latestProjectTech", input.latestProjectTech);
   if (input.latestProjectDetails) form.append("latestProjectDetails", input.latestProjectDetails);
+  if (input.latestProjectDescription) {
+    form.append("latestProjectDescription", input.latestProjectDescription);
+  }
   if (input.latestProjectLink) form.append("latestProjectLink", input.latestProjectLink);
   return request<ResumeBuildResponse>("/api/resume/build", {
     method: "POST",
@@ -283,6 +288,10 @@ export async function searchJobs(input: {
   form.append("includeWorldwide", String(input.preferences.includeWorldwide));
   form.append("seniority", input.preferences.seniority);
   form.append("keywords", input.preferences.keywords);
+  form.append(
+    "includeUnknownExperience",
+    String(input.preferences.includeUnknownExperience !== false),
+  );
   form.append("includeSeen", String(input.includeSeen === true));
 
   const headers = new Headers();
