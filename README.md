@@ -78,6 +78,8 @@ npm run dev     # Vite on :5173, API on :3002
 | `OPENROUTER_BASE_URL` | no | Defaults to `https://openrouter.ai/api/v1` |
 | `LLM_MODEL` | no | Defaults to `openai/gpt-4o-mini` |
 | `ROLE_SUGGESTION_MODEL` | no | OpenRouter model for resume role suggestions. Defaults to `LLM_MODEL`. |
+| `GEMINI_API_KEY` | recommended | Direct Google AI Studio Gemini key for resume generation. Free key: https://aistudio.google.com/apikey |
+| `GEMINI_MODEL` | no | Defaults to `gemini-2.5-flash`. |
 | `LINKEDIN_ROLE_SCRAPE` | no | Sample public LinkedIn titles for role suggestions. Default `true`. |
 | `LINKEDIN_BROWSER_ENABLED` | no | Browser-backed LinkedIn job search. Default `true`. |
 | `TOKEN_ENCRYPTION_KEY` | no | Base64 32-byte key for OAuth/TOTP encryption. Auto-generated in `data/token-key` if unset. |
@@ -254,4 +256,7 @@ GitHub pushes require a PAT or SSH key with write access to the repository.
   reason for every failure. Disabled providers are not counted as failures.
 - Resume role suggestions use OpenRouter with the heuristic extractor as a fallback. Results
   are cached for 30 minutes per resume text to avoid repeated model calls.
+- Resume generation tries direct Gemini (`GEMINI_API_KEY`), then Gemini through OpenRouter,
+  then GPT-4o-mini. If all are unavailable it returns the deterministic base-preserving
+  fallback and the UI says so.
 - Always complete the final application on the employer's site.

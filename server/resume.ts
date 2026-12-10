@@ -7,6 +7,7 @@ import {
   hasLlm,
   heuristicProfile,
 } from "./rag.js";
+import { geminiJson, hasGemini } from "./gemini.js";
 import {
   tailoredResumeSchema,
   type ResumeBuildResponse,
@@ -423,29 +424,46 @@ ${latest || "None provided."}
 
 Return the tailored resume JSON now.`;
 
-  const candidates = [
-    { label: "Gemini", model: resumeModel(0.2) },
-    { label: "GPT fallback", model: chatModel(0.2) },
-  ];
+  type Candidate = { label: string; run: () => Promise<unknown> };
+  const invoke = async (model: ReturnType<typeof chatModel>) => {
+    const res = await model.invoke([
+      new SystemMessage(RESUME_SYSTEM_PROMPT),
+      new HumanMessage(human),
+    ]);
+    const content =
+      typeof res.content === "string"
+        ? res.content
+        : Array.isArray(res.content)
+          ? res.content
+              .map((part: any) =>
+                typeof part === "string" ? part : part.text || "",
+              )
+              .join("")
+          : String(res.content);
+    return parseJsonObject(content);
+  };
+
+  const candidates: Candidate[] = [];
+  if (hasGemini()) {
+    candidates.push({
+      label: "Gemini direct",
+      run: () => geminiJson(RESUME_SYSTEM_PROMPT, human),
+    });
+  }
+  candidates.push({
+    label: "Gemini OpenRouter",
+    run: () => invoke(resumeModel(0.2)),
+  });
+  candidates.push({
+    label: "GPT fallback",
+    run: () => invoke(chatModel(0.2)),
+  });
+
   for (const candidate of candidates) {
     try {
-      const res = await candidate.model.invoke([
-        new SystemMessage(RESUME_SYSTEM_PROMPT),
-        new HumanMessage(human),
-      ]);
-      const content =
-        typeof res.content === "string"
-          ? res.content
-          : Array.isArray(res.content)
-            ? res.content
-                .map((part: any) =>
-                  typeof part === "string" ? part : part.text || "",
-                )
-                .join("")
-            : String(res.content);
-      const parsed = tailoredResumeSchema.parse(parseJsonObject(content));
-      if (candidate.label !== "Gemini") {
-        console.warn(`[resume] ${candidate.label} used after Gemini failed`);
+      const parsed = tailoredResumeSchema.parse(await candidate.run());
+      if (candidate.label !== "Gemini direct") {
+        console.warn(`[resume] using ${candidate.label}`);
       }
       return parsed;
     } catch (error) {

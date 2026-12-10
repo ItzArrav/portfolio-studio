@@ -1432,6 +1432,12 @@ export default function ResumeBuilderPage() {
                     {result.meta.llm ? "AI tailored" : "deterministic fallback"} · ATS Classic
                     template · {result.meta.seconds}s
                   </p>
+                  {!result.meta.llm && (
+                    <p className="studio-warning">
+                      No AI model was available. Add a free <b>GEMINI_API_KEY</b> (Google AI
+                      Studio) or OpenRouter credits, then rebuild for a tailored resume.
+                    </p>
+                  )}
                   {result.meta.jdKeywords === 0 && (
                     <p className="resume-result-warning">
                       <AlertCircle size={13} /> Paste the full job description to get a real ATS score and keyword gaps.
